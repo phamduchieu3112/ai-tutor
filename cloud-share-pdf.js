@@ -122,7 +122,8 @@ const CLOUD_CONFIG = {
       ? window.VocabStudio.exportBackupData()
       : U().loadJSON("vocabStudio.v2", null);
     return {
-      version: 3,
+      version: 4,
+      adaptive_events: U().loadArr(adaptiveKey("events")),
       app: "AI Tutor",
       exportedAt: new Date().toISOString(),
       userEmail: u ? normalizeEmailKey(u.email) : "",
@@ -148,51 +149,34 @@ const CLOUD_CONFIG = {
   }
 
   function trimPayloadForCloud(payload) {
-    let serialized = JSON.stringify(payload);
-    if (serialized.length <= MAX_CLOUD_PAYLOAD_BYTES) {
-      return { payload: payload, json: serialized, trimmed: false };
-    }
-    // Deep clone and strip oversized inline base64 data:image blobs (>30KB) while keeping all students/decks/quizzes intact
-    const stripBlobs = function (val) {
-      if (typeof val === "string") {
-        if (val.length > 30000 && val.indexOf("data:image/") === 0) return "";
-        return val;
-      }
-      if (Array.isArray(val)) return val.map(stripBlobs);
-      if (val && typeof val === "object") {
-        const out = {};
-        Object.keys(val).forEach(function (k) { out[k] = stripBlobs(val[k]); });
-        return out;
-      }
-      return val;
-    };
-    const compact = stripBlobs(payload);
-    serialized = JSON.stringify(compact);
-    if (serialized.length > MAX_CLOUD_PAYLOAD_BYTES) {
-      if (Array.isArray(compact.quiz_history) && compact.quiz_history.length > 50) {
-        compact.quiz_history = compact.quiz_history.slice(-50);
-      }
-      if (Array.isArray(compact.lms_submissions) && compact.lms_submissions.length > 100) {
-        compact.lms_submissions = compact.lms_submissions.slice(-100);
-      }
-      serialized = JSON.stringify(compact);
-    }
-    return { payload: compact, json: serialized, trimmed: true };
+    return {payload, json: JSON.stringify(payload), trimmed: false};
   }
 
   function validateBackupPayload(obj) {
     if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false;
-    const hasDecks = Array.isArray(obj.exam_sets) || Array.isArray(obj.decks);
-    const hasWrong = obj.wrong_questions && typeof obj.wrong_questions === "object";
-    const hasHist = Array.isArray(obj.quiz_history);
-    const hasVocab = (obj.vocab_studio && typeof obj.vocab_studio === "object") || Array.isArray(obj.words);
-    const hasLms = Array.isArray(obj.lms_students) || Array.isArray(obj.lms_assignments) || Array.isArray(obj.lms_submissions);
-    return hasDecks || hasWrong || hasHist || Array.isArray(obj.studio_quizzes) || hasVocab || hasLms;
+    const arrays=["exam_sets","decks","quiz_history","studio_quizzes","pins","lms_students","lms_assignments","lms_submissions","lms_feedback_rules","custom_subjects","words","adaptive_events"];
+    const maps=["progress","stats","user_profiles","settings","wrong_questions","vocab_studio"];
+    if(![...arrays,...maps].some(k=>Object.hasOwn(obj,k)))return false;
+    for(const k of arrays)if(k in obj && !Array.isArray(obj[k]))return false;
+    for(const k of maps)if(k in obj && (!obj[k]||typeof obj[k]!=="object"||Array.isArray(obj[k])))return false;
+    for(const k of arrays.filter(k=>!["pins","custom_subjects"].includes(k))){
+      if(obj[k]?.some(row=>!row||typeof row!=="object"||Array.isArray(row)))return false;
+    }
+    for(const key of ["exam_sets","studio_quizzes",...(obj.words?[]:["decks"])]){
+      if(obj[key]?.some(d=>!Array.isArray(d.questions)||d.questions.some(q=>!q||typeof q!=="object"||!String(q.text||q.instruction||"").trim())))return false;
+    }
+    if(obj.userEmail && normalizeEmailKey(obj.userEmail)!==normalizeEmailKey(U().state.user?.email||""))return false;
+    return true;
+  }
+
+  function backupIdentity(value){
+    return JSON.stringify(value,(_,v)=>v && typeof v==="object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
   }
 
   function mergeById(localArr, incomingArr, idKey) {
     const out = Array.isArray(localArr) ? localArr.slice() : [];
-    const idxById = {};
+    const idxById = Object.create(null);
     const kName = idKey || "id";
     out.forEach(function (item, idx) {
       if (item && item[kName] !== undefined && item[kName] !== null && String(item[kName])) {
@@ -219,6 +203,41 @@ const CLOUD_CONFIG = {
   }
 
   function applyBackupPayload(obj, mode, opts) {
+    if (!validateBackupPayload(obj)) return false;
+    const before = new Map();
+    const write = (key, value) => {
+      const target=U().storageKey(key);
+      if (!before.has(target)) before.set(target, localStorage.getItem(target));
+      if (!U().saveJSON(key, value)) throw Error("Không ghi được bản sao");
+    };
+    cs.hydrating = true;
+    try {
+      if(!opts?.skipScheduleSync){
+        const key="uet.restore.before."+normalizeEmailKey(U().state.user?.email||"guest");
+        const snapshot=JSON.stringify(buildBackupPayload());
+        localStorage.setItem(key,snapshot);
+        if(localStorage.getItem(key)!==snapshot)throw Error("Không ghi được ảnh trước phục hồi");
+      }
+      const restored = restoreFields(obj, mode, opts, write);
+      if (restored && !opts?.skipScheduleSync) {
+        cs.hydrating = false;
+        cloudStorageService.scheduleSync();
+      }
+      return restored;
+    } catch (error) {
+      for (const [key, value] of Array.from(before).reverse()) {
+        if(localStorage.getItem(key)===value)continue;
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      }
+      U().showToast("Khôi phục thất bại. Kiểm tra bộ nhớ và thử lại.", "error");
+      return false;
+    } finally {
+      cs.hydrating = false;
+    }
+  }
+
+  function restoreFields(obj, mode, opts, write) {
     if (!validateBackupPayload(obj)) {
       if (!opts || !opts.silent) {
         U().showToast("File sao l\u01b0u kh\u00f4ng h\u1ee3p l\u1ec7 ho\u1eb7c b\u1ecb h\u1ecfng c\u1ea5u tr\u00fac.", "error");
@@ -226,93 +245,116 @@ const CLOUD_CONFIG = {
       return false;
     }
     const isReplace = mode === "replace";
-    const incomingDecks = Array.isArray(obj.exam_sets) ? obj.exam_sets : (Array.isArray(obj.decks) ? obj.decks : []);
+    const incomingDecks = Array.isArray(obj.exam_sets) ? obj.exam_sets : (!obj.words && Array.isArray(obj.decks) ? obj.decks : []);
     const customSubjKey = (U().KEYS && U().KEYS.customSubjects) || LMS_BACKUP_KEYS.customSubjects;
+    if(Array.isArray(obj.adaptive_events)){
+      const key=adaptiveKey("events");
+      write(key,isReplace?obj.adaptive_events:mergeById(U().loadArr(key),obj.adaptive_events,"id"));
+    }
     if (isReplace) {
-      U().saveJSON(U().KEYS.decks, incomingDecks);
-      U().saveJSON(U().KEYS.mistakes, obj.wrong_questions && typeof obj.wrong_questions === "object" ? obj.wrong_questions : {});
-      U().saveJSON(U().KEYS.history, Array.isArray(obj.quiz_history) ? obj.quiz_history : []);
-      U().saveJSON(U().KEYS.quizzes, Array.isArray(obj.studio_quizzes) ? obj.studio_quizzes : []);
-      U().saveJSON(U().KEYS.progress, obj.progress && typeof obj.progress === "object" ? obj.progress : {});
-      U().saveJSON(U().KEYS.stats, obj.stats && typeof obj.stats === "object" ? obj.stats : {});
-      U().saveJSON(U().KEYS.pins, Array.isArray(obj.pins) ? obj.pins : []);
-      if (Array.isArray(obj.lms_students)) U().saveJSON(LMS_BACKUP_KEYS.students, obj.lms_students);
-      if (Array.isArray(obj.lms_assignments)) U().saveJSON(LMS_BACKUP_KEYS.assignments, obj.lms_assignments);
-      if (Array.isArray(obj.lms_submissions)) U().saveJSON(LMS_BACKUP_KEYS.submissions, obj.lms_submissions);
-      if (Array.isArray(obj.lms_feedback_rules)) U().saveJSON(LMS_BACKUP_KEYS.feedbackRules, obj.lms_feedback_rules);
-      if (Array.isArray(obj.custom_subjects)) U().saveJSON(customSubjKey, obj.custom_subjects);
+      if(obj.exam_sets || (obj.decks && !obj.words))write(U().KEYS.decks, incomingDecks);
+      if(Object.hasOwn(obj,"wrong_questions"))write(U().KEYS.mistakes, obj.wrong_questions && typeof obj.wrong_questions === "object" ? obj.wrong_questions : {});
+      if(Object.hasOwn(obj,"quiz_history"))write(U().KEYS.history, Array.isArray(obj.quiz_history) ? obj.quiz_history : []);
+      if(Object.hasOwn(obj,"studio_quizzes"))write(U().KEYS.quizzes, Array.isArray(obj.studio_quizzes) ? obj.studio_quizzes : []);
+      if (obj.progress) write(U().KEYS.progress, obj.progress && typeof obj.progress === "object" ? obj.progress : {});
+      if (obj.stats) write(U().KEYS.stats, obj.stats && typeof obj.stats === "object" ? obj.stats : {});
+      if(Object.hasOwn(obj,"pins"))write(U().KEYS.pins, Array.isArray(obj.pins) ? obj.pins : []);
+      if (Array.isArray(obj.lms_students)) write(LMS_BACKUP_KEYS.students, obj.lms_students);
+      if (Array.isArray(obj.lms_assignments)) write(LMS_BACKUP_KEYS.assignments, obj.lms_assignments);
+      if (Array.isArray(obj.lms_submissions)) write(LMS_BACKUP_KEYS.submissions, obj.lms_submissions);
+      if (Array.isArray(obj.lms_feedback_rules)) write(LMS_BACKUP_KEYS.feedbackRules, obj.lms_feedback_rules);
+      if (Array.isArray(obj.custom_subjects)) write(customSubjKey, obj.custom_subjects);
     } else {
-      // Merge mode
+      // Never add two cumulative counters. Preserve divergent originals for recovery.
+      for (const field of ["progress","stats"]) {
+        const incoming = obj[field];
+        if (incoming === undefined) continue;
+        if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) throw Error(field);
+        const key = U().KEYS[field], local = U().loadObj(key);
+        const merged = {...local};
+        let conflict = false;
+        for (const [id, value] of Object.entries(incoming)) {
+          if (Object.hasOwn(local,id) && JSON.stringify(value) !== JSON.stringify(local[id])) conflict = true;
+          else merged[id] = value;
+        }
+        if (conflict) {
+          const recovery = "uet_conflict_" + normalizeEmailKey(U().state.user?.email || "") + "_" + field;
+          const copies = U().loadArr(recovery);
+          if (!copies.some(x => JSON.stringify(x) === JSON.stringify(incoming))) write(recovery, copies.concat([incoming]));
+          U().showToast("Xung đột " + field + ". Đã giữ bản máy và một bản sao riêng.", "warning");
+        }
+        write(key, merged);
+      }
       const curDecks = mergeById(U().loadArr(U().KEYS.decks), incomingDecks, "id");
-      U().saveJSON(U().KEYS.decks, curDecks);
+      write(U().KEYS.decks, curDecks);
 
       const curMk = Object.assign({}, U().loadObj(U().KEYS.mistakes), obj.wrong_questions || {});
-      U().saveJSON(U().KEYS.mistakes, curMk);
+      write(U().KEYS.mistakes, curMk);
 
       const curHist = U().loadArr(U().KEYS.history);
-      const hSeen = {};
-      curHist.forEach(function (h) { if (h) hSeen[(h.date || "") + "_" + (h.deckId || "")] = true; });
-      (Array.isArray(obj.quiz_history) ? obj.quiz_history : []).forEach(function (h) {
-        const k = (h && h.date || "") + "_" + (h && h.deckId || "");
-        if (h && !hSeen[k]) { curHist.push(h); hSeen[k] = true; }
-      });
-      U().saveJSON(U().KEYS.history, curHist.slice(-200));
-
-      const curQz = U().loadArr(U().KEYS.quizzes);
-      const qById = {};
-      curQz.forEach(function (q, idx) { if (q && q.id) qById[q.id] = idx; });
-      (Array.isArray(obj.studio_quizzes) ? obj.studio_quizzes : []).forEach(function (q) {
-        if (!q || !q.id) return;
-        const normalizedQ = Object.assign({}, q, {
-          isPublic: typeof q.isPublic === "boolean" ? q.isPublic : true,
-          shareCode: q.shareCode || ""
-        });
-        if (qById[q.id] === undefined) {
-          qById[q.id] = curQz.length;
-          curQz.push(normalizedQ);
-        } else {
-          // Stale backup protection: only update if incoming record is newer
-          const curItem = curQz[qById[q.id]];
-          const curTs = curItem && curItem.updatedAt ? Date.parse(curItem.updatedAt) : 0;
-          const incTs = normalizedQ.updatedAt ? Date.parse(normalizedQ.updatedAt) : 0;
-          if (incTs > curTs) {
-            curQz[qById[q.id]] = Object.assign({}, curItem, normalizedQ);
-          }
+      const historyKey=h=>h.attemptId||h.id||backupIdentity(h);
+      const seen=new Set(curHist.map(historyKey));
+      for(const h of obj.quiz_history||[]){
+        if(!seen.has(historyKey(h))){curHist.push(h);seen.add(historyKey(h));}
+      }
+      write(U().KEYS.history, curHist);
+      const curQz=U().loadArr(U().KEYS.quizzes);
+      const byId=new Map(curQz.map((q,i)=>[q.id,i]));
+      for(const q of obj.studio_quizzes||[]){
+        if(!q.id)throw Error("Quiz thiếu ID");
+        const i=byId.get(q.id);
+        if(i===undefined){byId.set(q.id,curQz.length);curQz.push(q);continue;}
+        const local=curQz[i];
+        if(backupIdentity(q)===backupIdentity(local))continue;
+        const inferred=["gradeLevel","subject","tag","shareCode","isPublic"];
+        const comparable=item=>Object.fromEntries(Object.entries(item).filter(([k])=>!inferred.includes(k)||(k in local && k in q)));
+        if(backupIdentity(comparable(q))===backupIdentity(comparable(local)))continue;
+        if(local.revision && local.parentRevision===q.revision && q.revision)continue;
+        if(q.parentRevision && q.parentRevision===local.revision){curQz[i]=q;continue;}
+        // The server keeps the primary ID. Fork a divergent local revision only once.
+        const source=local.revision||backupIdentity(local);
+        const id="conflict_"+crypto.randomUUID();
+        if(!curQz.some(x=>x.conflictOf===q.id && x.conflictRevision===source) &&
+           !obj.studio_quizzes.some(x=>x.conflictOf===q.id && x.conflictRevision===source)){
+          curQz.push({...local,id,title:(local.title||"Quiz")+" · Bản trên máy",conflictOf:q.id,conflictRevision:source,
+            isPublic:false,shareCode:"",revision:crypto.randomUUID(),parentRevision:null});
+          U().showToast("Đề thay đổi trên hai máy. Đã giữ riêng cả hai bản trong Studio.","warning");
         }
-      });
-      U().saveJSON(U().KEYS.quizzes, curQz);
+        curQz[i]=q;
+      }
+      write(U().KEYS.quizzes, curQz);
 
       if (Array.isArray(obj.lms_students) && obj.lms_students.length) {
-        U().saveJSON(LMS_BACKUP_KEYS.students, mergeById(U().loadArr(LMS_BACKUP_KEYS.students), obj.lms_students, "id"));
+        write(LMS_BACKUP_KEYS.students, mergeById(U().loadArr(LMS_BACKUP_KEYS.students), obj.lms_students, "id"));
       }
       if (Array.isArray(obj.lms_assignments) && obj.lms_assignments.length) {
-        U().saveJSON(LMS_BACKUP_KEYS.assignments, mergeById(U().loadArr(LMS_BACKUP_KEYS.assignments), obj.lms_assignments, "id"));
+        write(LMS_BACKUP_KEYS.assignments, mergeById(U().loadArr(LMS_BACKUP_KEYS.assignments), obj.lms_assignments, "id"));
       }
       if (Array.isArray(obj.lms_submissions) && obj.lms_submissions.length) {
-        U().saveJSON(LMS_BACKUP_KEYS.submissions, mergeById(U().loadArr(LMS_BACKUP_KEYS.submissions), obj.lms_submissions, "id"));
+        write(LMS_BACKUP_KEYS.submissions, mergeById(U().loadArr(LMS_BACKUP_KEYS.submissions), obj.lms_submissions, "id"));
       }
       if (Array.isArray(obj.lms_feedback_rules) && obj.lms_feedback_rules.length && U().loadArr(LMS_BACKUP_KEYS.feedbackRules).length === 0) {
-        U().saveJSON(LMS_BACKUP_KEYS.feedbackRules, obj.lms_feedback_rules);
+        write(LMS_BACKUP_KEYS.feedbackRules, obj.lms_feedback_rules);
       }
       if (Array.isArray(obj.custom_subjects) && obj.custom_subjects.length) {
         const mergedSubjs = Array.from(new Set(U().loadArr(customSubjKey).concat(obj.custom_subjects)));
-        U().saveJSON(customSubjKey, mergedSubjs);
+        write(customSubjKey, mergedSubjs);
       }
 
       const curPins = Array.from(new Set(U().loadArr(U().KEYS.pins).concat(Array.isArray(obj.pins) ? obj.pins : [])));
-      U().saveJSON(U().KEYS.pins, curPins);
+      write(U().KEYS.pins, curPins);
     }
 
     if (obj.user_profiles && typeof obj.user_profiles === "object") {
-      U().saveJSON(U().KEYS.profiles, Object.assign({}, U().loadObj(U().KEYS.profiles), obj.user_profiles));
+      write(U().KEYS.profiles, Object.assign({}, U().loadObj(U().KEYS.profiles), obj.user_profiles));
     }
     if (obj.settings && typeof obj.settings === "object") {
       if (obj.settings.theme) {
-        U().saveJSON(U().KEYS.theme, obj.settings.theme);
+        write(U().KEYS.theme, obj.settings.theme);
         document.documentElement.setAttribute("data-theme", obj.settings.theme === "dark" ? "dark" : "light");
       }
       if (obj.settings.font) {
-        U().saveJSON(U().KEYS.font, obj.settings.font);
+        write(U().KEYS.font, obj.settings.font);
         document.documentElement.style.setProperty("--q-font", U().clamp(Number(obj.settings.font) || 17, 15, 24) + "px");
       }
     }
@@ -322,9 +364,9 @@ const CLOUD_CONFIG = {
       : (Array.isArray(obj.words) ? obj : null);
     if (incomingVocab) {
       if (typeof window !== "undefined" && window.VocabStudio && typeof window.VocabStudio.importBackupData === "function") {
-        window.VocabStudio.importBackupData(incomingVocab, mode);
+        if(!window.VocabStudio.importBackupData(incomingVocab,mode,opts?.skipScheduleSync))throw Error("Không ghi được từ vựng.");
       } else {
-        U().saveJSON("vocabStudio.v2", incomingVocab);
+        write("vocabStudio.v2", incomingVocab);
       }
     }
 
@@ -333,25 +375,30 @@ const CLOUD_CONFIG = {
     if (typeof window !== "undefined" && window.UETStudio && typeof window.UETStudio.render === "function" && U().state && U().state.tab === "studio") {
       window.UETStudio.render();
     }
-    if (!opts || !opts.skipScheduleSync) {
-      cloudStorageService.scheduleSync();
-    }
+
     return true;
   }
 
   const cloudStorageService = {
     resetSession: function () {
+      cs.epoch = (cs.epoch || 0) + 1;
+      cs.revision = 0;
+      cs.readSerial=(cs.readSerial||0)+1;
       cs.pulledForEmail = "";
       if (cs.syncTimer) { clearTimeout(cs.syncTimer); cs.syncTimer = null; }
     },
     scheduleSync: function () {
+      if (cs.hydrating) return;
       if (!U() || !U().state.user) return;
       const normEmail = normalizeEmailKey(U().state.user.email);
       // Guard against fresh empty device overwriting cloud before initial pull completes
       if (cs.pulledForEmail !== normEmail && countPayloadRecords(buildBackupPayload()) === 0) return;
       setSyncIndicator("🔄 \u0110ang l\u01b0u...");
       if (cs.syncTimer) clearTimeout(cs.syncTimer);
-      cs.syncTimer = setTimeout(function () { cloudStorageService.push(); }, 500);
+      cs.syncTimer = setTimeout(function () {
+        cs.syncTimer=null;
+        if (normalizeEmailKey(U().state.user?.email || "")===normEmail) cloudStorageService.push();
+      }, 500);
     },
     push: async function (opts) {
       const o = opts || {};
@@ -359,7 +406,8 @@ const CLOUD_CONFIG = {
       if (!u) return { ok: false, error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." };
       const normEmail = normalizeEmailKey(u.email);
       const key = "cloud_" + normEmail;
-      const rawPayload = buildBackupPayload();
+      const epoch = cs.epoch;
+      const rawPayload = {...buildBackupPayload(), revision: cs.revision || 0};
       const localCount = countPayloadRecords(rawPayload);
 
       // Protect cloud backup from being wiped by a fresh empty device before initial pull
@@ -368,13 +416,15 @@ const CLOUD_CONFIG = {
       }
 
       const prepared = trimPayloadForCloud(rawPayload);
-      await idbPut(key, prepared.payload);
+      const cached=await idbPut(key, prepared.payload);
+      if (epoch !== cs.epoch || U().state.user !== u) return {ok:false};
 
       if (typeof fetch === "function") {
         try {
           const hdr = { "Content-Type": "application/json", "X-User-Email": normEmail };
           if (u.credential) hdr["Authorization"] = "Bearer " + u.credential;
-          const res = await fetch("/api/cloud/sync", { method: "PUT", headers: hdr, body: prepared.json });
+          const res = await fetch("/api/cloud/sync", { method: "PUT", headers: hdr, body: prepared.json, signal: AbortSignal.timeout(15000) });
+          if (epoch !== cs.epoch || U().state.user !== u) return {ok:false};
           if (!res.ok) {
             const errData = await res.json().catch(function () { return {}; });
             const errMsg = (errData && errData.error) || ("HTTP " + res.status);
@@ -385,44 +435,66 @@ const CLOUD_CONFIG = {
             setSyncIndicator("⚠️ L\u1ed7i \u0111\u1ed3ng b\u1ed9");
             return { ok: false, status: res.status, error: errMsg };
           }
+          const ack = await res.json();
+          if (epoch !== cs.epoch || U().state.user !== u || !ack.ok || ack.revision !== rawPayload.revision + 1 || ack.revision<(cs.revision||0)) throw Error("Thiếu xác nhận phiên bản");
+          cs.revision = ack.revision;
           setSyncIndicator("☁️ \u0110\u00e3 \u0111\u1ed3ng b\u1ed9");
+
           return { ok: true, trimmed: prepared.trimmed };
         } catch (e) {
-          setSyncIndicator("⚠️ Ngo\u1ea1i tuy\u1ebfn (IDB)");
+          setSyncIndicator(cached?"Chưa đồng bộ • Đã lưu bản sao trên máy":"Không ghi được bản sao • Thử lại");
           return { ok: false, error: (e && e.message) || "L\u1ed7i k\u1ebft n\u1ed1i m\u00e1y ch\u1ee7." };
         }
       }
-      setSyncIndicator("☁️ \u0110\u00e3 \u0111\u1ed3ng b\u1ed9");
-      return { ok: true };
+      setSyncIndicator("Chưa đồng bộ");
+      return { ok: false, error: "Không có kết nối" };
     },
     pull: async function () {
       const u = U().state.user;
       if (!u) return { ok: false };
       const normEmail = normalizeEmailKey(u.email);
       setSyncIndicator("🔄 \u0110ang \u0111\u1ed3ng b\u1ed9...");
-      let remote = null;
+      const epoch = cs.epoch;
+      const serial=cs.readSerial=(cs.readSerial||0)+1;
+      const originalRevision=cs.revision||0;
+      const pending = !!cs.syncTimer;
+      clearTimeout(cs.syncTimer);
+      cs.syncTimer = null;
+      let remote = null, received = false;
       if (typeof fetch === "function") {
         try {
           const hdr = { "X-User-Email": normEmail };
           if (u.credential) hdr["Authorization"] = "Bearer " + u.credential;
-          const res = await fetch("/api/cloud/sync", { headers: hdr });
+          const res = await fetch("/api/cloud/sync", { headers: hdr, signal: AbortSignal.timeout(15000) });
           if (res.ok) {
             const j = await res.json();
+            received = true;
             if (j && j.data) remote = j.data;
           }
         } catch (e) { /* fallback to IDB */ }
       }
-      if (!remote) {
+      if (!received && !remote && !countPayloadRecords(buildBackupPayload())) {
         remote = await idbGet("cloud_" + normEmail) || await idbGet("cloud_" + String(u.email || "").trim().toLowerCase());
       }
+      if (epoch !== cs.epoch || U().state.user !== u) return {ok:false};
+      if(serial!==cs.readSerial || (cs.revision||0)!==originalRevision)return {ok:false,stale:true};
+      if(remote && !validateBackupPayload(remote)){
+        setSyncIndicator("Bản sao không hợp lệ");
+        return {ok:false};
+      }
       cs.pulledForEmail = normEmail;
+      if (pending) cloudStorageService.scheduleSync();
 
+      if (remote?.userEmail && normalizeEmailKey(remote.userEmail)!==normEmail) {
+        setSyncIndicator("Sai tài khoản bản sao");
+        return {ok:false};
+      }
       if (remote && validateBackupPayload(remote) && countPayloadRecords(remote) > 0) {
         const beforeDecks = U().loadArr(U().KEYS.decks).length;
         const beforeQuizzes = U().loadArr(U().KEYS.quizzes).length;
         const beforeStudents = U().loadArr(LMS_BACKUP_KEYS.students).length;
 
-        applyBackupPayload(remote, "merge", { skipScheduleSync: true, silent: true });
+        if (!applyBackupPayload(remote, "merge", { skipScheduleSync: true, silent: true })) return {ok:false};
 
         const addedDecks = U().loadArr(U().KEYS.decks).length - beforeDecks;
         const addedQuizzes = U().loadArr(U().KEYS.quizzes).length - beforeQuizzes;
@@ -436,7 +508,9 @@ const CLOUD_CONFIG = {
         }
       }
       setSyncIndicator("☁️ \u0110\u00e3 \u0111\u1ed3ng b\u1ed9");
-      return { ok: true, restored: Boolean(remote && countPayloadRecords(remote) > 0) };
+      if(received)cs.revision=remote?.revision||0;
+      if (!received) setSyncIndicator("Chưa đồng bộ");
+      return { ok: received, restored: Boolean(remote && countPayloadRecords(remote) > 0) };
     }
   };
 
@@ -778,7 +852,7 @@ const CLOUD_CONFIG = {
         t: deck.title,
         g: deck.tag || "",
         q: deck.questions.map(function (q) {
-          return [q.text, q.type === "multiple" ? 1 : 0, q.options, q.correct, q.time || 30, q.image || "", q.explanation || ""];
+          return [q.text, q.type === "multiple" ? 1 : 0, q.options, q.correct, q.time ?? 30, q.image || "", q.explanation || "", q];
         })
       };
       const bytes = new TextEncoder().encode(JSON.stringify(compact));
@@ -802,6 +876,7 @@ const CLOUD_CONFIG = {
         title: String(c.t || "B\u1ed9 \u0111\u1ec1 \u0111\u01b0\u1ee3c chia s\u1ebb"),
         tag: String(c.g || "Chia s\u1ebb"),
         questions: c.q.map(function (row, idx) {
+          if (row[7] && typeof row[7]==="object") return row[7];
           return {
             id: "sq_" + idx,
             text: String(row[0] || ""),
@@ -908,6 +983,7 @@ const CLOUD_CONFIG = {
   }
 
   async function openShareModal(deck) {
+    if(!(await Features.ensure("qr")))return;
     if (!deck || !Array.isArray(deck.questions) || deck.questions.length === 0) {
       U().showToast("B\u1ed9 \u0111\u1ec1 ch\u01b0a c\u00f3 c\u00e2u h\u1ecfi \u0111\u1ec3 chia s\u1ebb.", "warning");
       return;
@@ -957,7 +1033,16 @@ const CLOUD_CONFIG = {
     const includeHash = isPublic && compressed && compressed.length < 14000;
     const shareUrl = origin + "/quiz?code=" + encodeURIComponent(code) + (includeHash ? ("#d=" + compressed) : "");
     const qrTarget = origin + "/quiz?code=" + encodeURIComponent(code) + (includeHash && compressed.length < 1500 ? ("#d=" + compressed) : "");
-    const qrImgUrl = "https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=8&data=" + encodeURIComponent(qrTarget);
+    const qr=window.qrcode(0,"M");
+    qr.addData(qrTarget);
+    qr.make();
+    const n=qr.getModuleCount(),canvas=document.createElement("canvas");
+    canvas.width=canvas.height=(n+8)*6;
+    const pen=canvas.getContext("2d");
+    pen.fillStyle="#fff";pen.fillRect(0,0,canvas.width,canvas.height);
+    pen.fillStyle="#000";
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(qr.isDark(y,x))pen.fillRect((x+4)*6,(y+4)*6,6,6);
+    const qrImgUrl=canvas.toDataURL("image/png");
 
     const host = U().$("extraModals");
     if (!host) return;
@@ -1156,6 +1241,7 @@ const CLOUD_CONFIG = {
     if (!U().state.user && typeof U().enterGuestShareMode === "function") {
       U().enterGuestShareMode();
     }
+    if(!(await Features.ensure("studio")))return false;
     if (window.UETStudio && typeof window.UETStudio.openLobbyFromDeck === "function") {
       window.UETStudio.openLobbyFromDeck(deck);
       U().showToast("\u0110\u00e3 m\u1edf b\u1ed9 \u0111\u1ec1 \"" + deck.title + "\" (" + deck.questions.length + " c\u00e2u). S\u1eb5n s\u00e0ng l\u00e0m b\u00e0i!", "success");

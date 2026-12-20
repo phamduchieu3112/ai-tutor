@@ -52,14 +52,17 @@
   function esc(s) { return U() ? U().esc(s) : String(s || ""); }
 
   /* ======================== DATA LAYER ======================== */
+  function teacherHeaders() {
+    return {"Content-Type":"application/json",Authorization:"Bearer "+(U().state.user?.credential || "")};
+  }
   function loadStudents() { return U().loadArr(LMS_KEYS.students); }
   function saveStudents(list) { return U().saveJSON(LMS_KEYS.students, list); }
 
   function loadAssignments() { return U().loadArr(LMS_KEYS.assignments); }
   function saveAssignments(list, skipCloudSync) {
     const res = U().saveJSON(LMS_KEYS.assignments, list);
-    if (!skipCloudSync) {
-      syncAssignmentsToCloud(list).catch(function () { /* best-effort background sync */ });
+    if (res && !skipCloudSync) {
+      syncAssignmentsToCloud(list).catch(()=>U().showToast("Đã lưu trên thiết bị, chưa đồng bộ bài giao.","error"));
     }
     return res;
   }
@@ -91,21 +94,29 @@
         })
       });
     });
-    const localSubsToPush = loadSubmissions().filter(function (s) {
-      return s && bundles.some(function (b) { return String(b.id) === String(s.assignmentId); });
-    });
     const resp = await fetch("/api/lms/assignments/sync", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ assignments: bundles, submissions: localSubsToPush })
+      method: "POST",signal:AbortSignal.timeout(15000),
+      headers: teacherHeaders(),
+      body: JSON.stringify({ assignments: bundles })
     });
-    if (!resp.ok) return;
+    if (!resp.ok) throw Error("Chưa đồng bộ bài giao");
     const data = await resp.json().catch(function () { return {}; });
+    if(data.revoked?.length){
+      const assignments=loadAssignments();
+      let changed=false;
+      for(const item of assignments)if(!item.revoked && data.revoked.includes(item.id)){item.revoked=true;changed=true;}
+      if(changed)saveAssignments(assignments,true);
+    }
     if (data && Array.isArray(data.submissions) && data.submissions.length) {
       const localSubs = loadSubmissions();
       const existingIds = new Set(localSubs.map(function (s) { return String(s.id); }));
       let added = 0;
       data.submissions.forEach(function (cs) {
+        const index=localSubs.findIndex(x=>x.id===cs.id);
+        if (index>=0 && (cs.changes?.length || 0)>(localSubs[index].changes?.length || 0)) {
+          localSubs[index]=cs;
+          added++;
+        }
         if (cs && cs.id && !existingIds.has(String(cs.id))) {
           localSubs.push(cs);
           existingIds.add(String(cs.id));
@@ -315,15 +326,18 @@
     });
   }
 
+  function formatGrade(sub) {
+    return sub.score10==null ? "Chờ chấm" : Number(sub.score10).toFixed(sub.totals?2:1);
+  }
+  function assessmentLabel(r) {
+    return ({pending:"Chờ chấm",blank:"Bỏ trống",partial:"Một phần"})[r?.result?.status] || (r?.ok?"Đúng":"Sai");
+  }
   function pickEffectiveSubmission(subs, policy) {
-    if (!subs || !subs.length) return null;
-    if (policy === "first") return subs[0];
-    return subs.reduce(function (best, cur) {
-      return (cur.score10 > best.score10) ? cur : best;
-    }, subs[0]);
+    return QuizCore.effective(subs,policy);
   }
 
   function computeDynamicFeedback(score10, rules) {
+    if(score10==null)return "Chờ giáo viên chấm xong trước khi nhận xét.";
     const list = rules && rules.length ? rules : loadFeedbackRules();
     const s = Number(score10) || 0;
     for (let i = 0; i < list.length; i++) {
@@ -509,7 +523,8 @@
         '</tr></thead><tbody>' +
         filtered.map(function (s) {
           const stSubs = subs.filter(function (x) { return x.studentId === s.id; });
-          const avg = stSubs.length ? (stSubs.reduce(function (acc, x) { return acc + (Number(x.score10) || 0); }, 0) / stSubs.length).toFixed(1) : "—";
+          const graded=stSubs.filter(s=>s.score10!=null);
+          const avg = graded.length ? (graded.reduce(function (acc, x) { return acc + (Number(x.score10) || 0); }, 0) / graded.length).toFixed(2) : "—";
           return '<tr>' +
             '<td><button type="button" class="lms-link-btn" data-lms="open-portfolio" data-id="' + esc(s.id) + '"><strong>' + esc(s.fullName) + '</strong></button>' +
               (s.phone ? '<div class="lms-cell-sub">' + esc(s.phone) + '</div>' : '') + '</td>' +
@@ -543,20 +558,19 @@
       .filter(function (s) { return s.studentId === st.id; })
       .sort(function (a, b) { return new Date(a.submittedAt).getTime() - new Date(b.submittedAt).getTime(); });
 
-    const avg = subs.length ? (subs.reduce(function (a, b) { return a + (Number(b.score10) || 0); }, 0) / subs.length).toFixed(2) : "0.00";
-    const best = subs.length ? Math.max.apply(null, subs.map(function (s) { return Number(s.score10) || 0; })).toFixed(1) : "0.0";
-
-    // Build chronological SVG line chart
+    const graded=subs.filter(s=>s.score10!=null);
+    const avg=graded.length?(graded.reduce((a,s)=>a+Number(s.score10),0)/graded.length).toFixed(2):"—";
+    const best=graded.length?formatGrade(QuizCore.effective(graded,"highest")):"—";
     let chartHtml = '<div class="lms-empty" style="padding:24px">Chưa có bài nộp nào để vẽ biểu đồ tiến bộ.</div>';
-    if (subs.length >= 1) {
+    if (graded.length >= 1) {
       const W = 640, H = 190, padL = 36, padR = 20, padT = 18, padB = 34;
       const plotW = W - padL - padR;
       const plotH = H - padT - padB;
-      const pts = subs.map(function (s, idx) {
-        const x = subs.length === 1 ? padL + plotW / 2 : padL + (idx / (subs.length - 1)) * plotW;
+      const pts = graded.map(function (s, idx) {
+        const x = graded.length === 1 ? padL + plotW / 2 : padL + (idx / (graded.length - 1)) * plotW;
         const y = padT + plotH - (Math.min(10, Math.max(0, Number(s.score10) || 0)) / 10) * plotH;
         const dt = fmtDeadlineParts(s.submittedAt).ddmmyyyy.slice(0, 5);
-        return { x: x, y: y, score: Number(s.score10).toFixed(1), label: dt };
+        return { x: x, y: y, score: formatGrade(s), label: dt };
       });
       const poly = pts.map(function (p) { return p.x.toFixed(1) + "," + p.y.toFixed(1); }).join(" ");
       let gridLines = "";
@@ -613,7 +627,7 @@
                   return '<tr>' +
                     '<td><strong>' + esc(a ? a.title : (s.quizTitle || "Bài tập")) + '</strong></td>' +
                     '<td>' + esc(fmtDeadlineParts(s.submittedAt).full) + '</td>' +
-                    '<td><strong>' + Number(s.score10).toFixed(1) + '/10</strong> <span class="muted">(' + s.correctCount + '/' + s.totalQuestions + ')</span></td>' +
+                    '<td><strong>' + formatGrade(s) + '/10</strong> <span class="muted">(' + s.correctCount + '/' + s.totalQuestions + ')</span></td>' +
                     '<td>' + fmtDuration(s.durationSec) + '</td>' +
                     '<td>' + (s.tabSwitches > 0 ? '<span class="lms-badge-warn">' + s.tabSwitches + '</span>' : '<span class="muted">0</span>') + '</td>' +
                     '<td style="text-align:right;white-space:nowrap">' +
@@ -777,13 +791,14 @@
             '</div>' +
           '</div>' +
           '<div class="lms-assign-actions">' +
+            (a.revoked?'<b>Đã thu hồi</b>':
             '<button type="button" class="btn btn-outline btn-sm" data-lms="copy-assign-link" data-code="' + esc(a.code) + '">' + ICONS.link + ' Sao chép link</button>' +
             '<button type="button" class="btn btn-outline btn-sm" data-lms="open-student-entry" data-code="' + esc(a.code) + '">' + ICONS.user + ' Vào làm thử</button>' +
             '<button type="button" class="btn btn-outline btn-sm" data-lms="edit-assignment" data-id="' + esc(a.id) + '">✏️ ' + esc(tr("Chỉnh sửa")) + '</button>' +
             '<button type="button" class="btn btn-outline btn-sm" data-lms="send-reminders" data-id="' + esc(a.id) + '">' + ICONS.bell + ' Nhắc hạn nộp</button>' +
-            '<button type="button" class="btn btn-outline btn-sm" data-lms="export-worksheet-pdf" data-id="' + esc(a.id) + '">' + ICONS.printer + ' Phiếu A4 + QR</button>' +
+            '<button type="button" class="btn btn-outline btn-sm" data-lms="export-worksheet-pdf" data-id="' + esc(a.id) + '">' + ICONS.printer + ' Phiếu A4 + QR</button>') +
             '<button type="button" class="btn btn-primary btn-sm" data-lms="open-gradebook" data-id="' + esc(a.id) + '">Sổ điểm</button>' +
-            '<button type="button" class="btn btn-outline btn-sm lms-btn-danger-ghost" data-lms="del-assignment" data-id="' + esc(a.id) + '">Xóa</button>' +
+            (a.revoked?"":'<button type="button" class="btn btn-outline btn-sm lms-btn-danger-ghost" data-lms="del-assignment" data-id="' + esc(a.id) + '">Thu hồi</button>') +
           '</div>' +
         '</div>';
       }).join("") + '</div>';
@@ -811,16 +826,22 @@
 
     const roster = getAssignedStudentsFor(assign);
     const allSubs = loadSubmissions().filter(function (s) { return s.assignmentId === assign.id; });
+    const byStudent=new Map();
+    for (const sub of allSubs) {
+      if (!byStudent.has(sub.studentId)) byStudent.set(sub.studentId,[]);
+      byStudent.get(sub.studentId).push(sub);
+    }
     const rows = roster.map(function (st) {
-      const stSubs = allSubs.filter(function (s) { return s.studentId === st.id; });
-      const eff = pickEffectiveSubmission(stSubs, assign.scorePolicy || "highest");
+      const stSubs = byStudent.get(st.id) || [];
+      const eff = pickEffectiveSubmission(stSubs, assign.scorePolicy || "highest") || stSubs[0];
       const overrideOff = !!(assign.parentEmailOverrides && assign.parentEmailOverrides[st.id] === false);
       return { student: st, subs: stSubs, eff: eff, overrideOff: overrideOff };
     });
 
     const submittedRows = rows.filter(function (r) { return !!r.eff; });
-    const avgScore = submittedRows.length
-      ? (submittedRows.reduce(function (a, r) { return a + (Number(r.eff.score10) || 0); }, 0) / submittedRows.length).toFixed(2)
+    const gradedRows=submittedRows.filter(r=>r.eff.score10!=null);
+    const avgScore = gradedRows.length
+      ? (gradedRows.reduce(function (a, r) { return a + Number(r.eff.score10); }, 0) / gradedRows.length).toFixed(2)
       : "—";
     const readCount = submittedRows.filter(function (r) { return !!r.eff.parentReadAt; }).length;
 
@@ -835,7 +856,7 @@
         const key = rec.qId || (rec.q && rec.q.id);
         if (!qStats[key]) qStats[key] = { id: key, idx: 0, text: (rec.q && rec.q.text) || "", total: 0, wrong: 0, askedBy: [] };
         qStats[key].total++;
-        if (!rec.ok) qStats[key].wrong++;
+        if (!rec.ok && rec.result?.status!=="pending") qStats[key].wrong++;
       });
       const asked = r.eff.askTeacherIds || [];
       asked.forEach(function (qId) {
@@ -923,7 +944,7 @@
                 '<td><button type="button" class="lms-link-btn" data-lms="open-portfolio" data-id="' + esc(r.student.id) + '"><strong>' + esc(r.student.fullName) + '</strong></button>' +
                   '<div class="lms-cell-sub">' + esc(r.student.className || "") + '</div></td>' +
                 '<td>' + (eff ? '<span class="lms-badge-ok">Đã nộp</span>' : '<span class="lms-badge-closed">Chưa nộp</span>') + '</td>' +
-                '<td>' + (eff ? ('<strong>' + Number(eff.score10).toFixed(1) + '/10</strong> <span class="muted">(' + eff.correctCount + '/' + eff.totalQuestions + ')</span>') : '<span class="muted">—</span>') + '</td>' +
+                '<td>' + (eff ? ('<strong>' + formatGrade(eff) + '/10</strong> <span class="muted">(' + eff.correctCount + '/' + eff.totalQuestions + ')</span>') : '<span class="muted">—</span>') + '</td>' +
                 '<td>' + (eff ? fmtDuration(eff.durationSec) : '<span class="muted">—</span>') + '</td>' +
                 '<td>' + (eff ? (eff.tabSwitches > 0 ? '<span class="lms-badge-warn">' + eff.tabSwitches + '</span>' : '<span class="muted">0</span>') : '<span class="muted">—</span>') + '</td>' +
                 '<td>' + emailCell +
@@ -933,6 +954,7 @@
                 '<td>' + readCell + '</td>' +
                 '<td style="text-align:right;white-space:nowrap">' +
                   (eff ? '<button type="button" class="btn btn-outline btn-sm" data-lms="view-sub" data-id="' + esc(eff.id) + '">Xem bài</button> ' : '') +
+                  r.subs.filter(x=>x!==eff).map(x=>'<button type="button" class="btn btn-outline btn-sm" data-lms="view-sub" data-id="'+esc(x.id)+'">Lượt '+esc(String(x.attemptNo))+' · '+formatGrade(x)+'</button>').join("")+
                   (eff && wrongCnt > 0 ? '<button type="button" class="btn btn-primary btn-sm" data-lms="make-remedial" data-sub="' + esc(eff.id) + '">' + ICONS.sparkles + ' Bổ trợ (' + wrongCnt + ')</button>' : '') +
                 '</td>' +
               '</tr>';
@@ -1070,7 +1092,7 @@
       U().downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), "danh_sach_hoc_sinh_mau.csv");
     });
 
-    U().on("lmsStFile", "change", function (e) {
+    U().on("lmsStFile", "change", async function (e) {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
       const preview = U().$("lmsStImportPreview");
@@ -1119,7 +1141,7 @@
         const rd = new FileReader();
         rd.onload = function () { handleMatrix(parseCsvText(rd.result)); };
         rd.readAsText(file, "utf-8");
-      } else if (typeof XLSX !== "undefined") {
+      } else if (window.XLSX || await Features.ensure("excel")) {
         const rd = new FileReader();
         rd.onload = function () {
           try {
@@ -1743,7 +1765,7 @@
         created.push(item);
       });
 
-      saveAssignments(list);
+      if (!saveAssignments(list)) return;
       lmsState.selectedAssignmentId = created[0].id;
       host.innerHTML = "";
       if (window.UETStudio && typeof window.UETStudio.openLmsScreen === "function") {
@@ -2199,6 +2221,7 @@
   }
 
   function dispatchParentReportEmail(assign, student, sub, opts) {
+    if(sub.score10==null)return {sent:false,reason:"pending"};
     const o = opts || {};
     if (!o.force && (sub.parentReportSentAt || sub.parentEmailSentAt)) {
       return { sent: true, alreadySent: true };
@@ -2337,6 +2360,7 @@
     const stSubs = getStudentSubmissions(assign.id, student.id);
     const eff = pickEffectiveSubmission(stSubs, assign.scorePolicy || "highest");
 
+    if(eff?.score10==null && stSubs.length)return U().showToast("Bài đang chờ chấm.","warning");
     const dispatchSingle = function (studentList) {
       const st = studentList[0];
       if (!st) return;
@@ -2423,7 +2447,8 @@
   }
 
   /* ======================== EXPORTS: EXCEL, GRADEBOOK PDF, A4 WORKSHEET + QR ======================== */
-  function exportGradebookExcel(assignId) {
+  async function exportGradebookExcel(assignId) {
+    if(!window.XLSX)await Features.ensure("excel");
     const assign = loadAssignments().find(function (a) { return a.id === assignId; });
     if (!assign) return;
     const roster = getAssignedStudentsFor(assign);
@@ -2437,7 +2462,7 @@
         st.fullName,
         st.className || "",
         eff ? "Submitted" : "Pending",
-        eff ? Number(eff.score10).toFixed(1) : "",
+        eff ? formatGrade(eff) : "",
         eff ? (eff.correctCount + "/" + eff.totalQuestions) : "",
         eff ? fmtDuration(eff.durationSec) : "",
         eff ? eff.tabSwitches : "",
@@ -2471,7 +2496,7 @@
       const eff = pickEffectiveSubmission(allSubs.filter(function (s) { return s.studentId === st.id; }), assign.scorePolicy);
       return '<tr><td>' + (i + 1) + '</td><td>' + esc(st.fullName) + '</td><td>' + esc(st.className || "") + '</td>' +
         '<td>' + (eff ? tr("Đã nộp") : tr("Chưa nộp")) + '</td>' +
-        '<td><strong>' + (eff ? Number(eff.score10).toFixed(1) + "/10" : "—") + '</strong></td>' +
+        '<td><strong>' + (eff ? formatGrade(eff) + "/10" : "—") + '</strong></td>' +
         '<td>' + (eff ? fmtDuration(eff.durationSec) : "—") + '</td>' +
         '<td>' + (eff ? eff.tabSwitches : "—") + '</td>' +
         '<td>' + (eff && eff.parentReadAt ? "✓ " + tr("Đã xem") : "—") + '</td></tr>';
@@ -2561,7 +2586,7 @@
     const stuSchool = (student && student.school) || "";
     const subTimeStr = fmtDeadlineParts(sub.submittedAt).full || "";
     const durStr = fmtDuration(sub.durationSec);
-    const scoreStr = Number(sub.score10 || 0).toFixed(1) + " / 10";
+    const scoreStr = formatGrade(sub) + " / 10";
     const correctStr = (sub.correctCount || 0) + " / " + (sub.totalQuestions || (sub.records ? sub.records.length : 0));
     const tabStr = String(sub.tabSwitches || 0);
     const renderRich = (U() && typeof U().renderRich === "function") ? U().renderRich : esc;
@@ -2845,7 +2870,7 @@
   /* ======================== STUDENT ASSIGNMENT ENTRY & EXAM RUNNER ======================== */
   function getActiveAssignmentForStudent() {
     const local = loadAssignments().find(function (a) { return String(a.code || "").toUpperCase() === lmsState.activeAssignCode; });
-    if (local) return { assign: local, isRemote: false, roster: getAssignedStudentsFor(local) };
+    if (local && !local.revoked && lmsState.teacherPreview) return { assign: local, isRemote: false, roster: getAssignedStudentsFor(local) };
     if (lmsState.remoteAssignment && String(lmsState.remoteAssignment.code || "").toUpperCase() === lmsState.activeAssignCode) {
       return { assign: lmsState.remoteAssignment, isRemote: true, roster: lmsState.remoteStudents || [] };
     }
@@ -2866,7 +2891,8 @@
     lmsState.remoteError = null;
     lmsState.remoteLoading = false;
 
-    const localAssign = loadAssignments().find(function (a) { return String(a.code || "").toUpperCase() === normCode; });
+    lmsState.teacherPreview=Boolean(opts?.teacherPreview);
+    const localAssign = lmsState.teacherPreview && loadAssignments().find(function (a) { return String(a.code || "").toUpperCase() === normCode; });
     let foundLocalSub = null;
     if (wantedAttemptId) {
       foundLocalSub = loadSubmissions().find(function (s) { return String(s.id) === wantedAttemptId; }) || null;
@@ -2933,7 +2959,8 @@
     } else if (!localAssign && normCode && typeof fetch === "function") {
       lmsState.remoteLoading = true;
       lmsState.remoteLoadingMsg = tr("Đang tải đề bài...");
-      fetch("/api/lms/public-assignment?code=" + encodeURIComponent(normCode))
+      const saved=Object.values(loadDrafts()).find(d=>d.assignCode===normCode && d.attemptId);
+      fetch("/api/lms/public-assignment?code=" + encodeURIComponent(normCode)+(saved?"&resume="+encodeURIComponent(saved.attemptId):""))
         .then(function (resp) {
           return resp.json().catch(function () { return {}; }).then(function (data) {
             return { ok: resp.ok, status: resp.status, data: data };
@@ -2978,11 +3005,12 @@
     lmsState.activeReceiptId = cleanId;
     lmsState.remoteError = null;
     lmsState.remoteLoading = false;
-    const localSub = findSubmissionById(cleanId);
+    const localSub = U().state.user && !U().state.user.isGuest && loadAssignments().length ?findSubmissionById(cleanId):null;
+    if(!localSub)lmsState.remoteSubmission=null;
     if (!localSub && cleanId && typeof fetch === "function") {
       lmsState.remoteLoading = true;
       lmsState.remoteLoadingMsg = tr("Đang tải báo cáo kết quả bài làm...");
-      fetch("/api/lms/public-attempt?attempt=" + encodeURIComponent(cleanId))
+      fetch("/api/lms/public-attempt?receipt=" + encodeURIComponent(cleanId))
         .then(function (resp) {
           return resp.json().catch(function () { return {}; }).then(function (data) {
             return { ok: resp.ok, status: resp.status, data: data };
@@ -3070,12 +3098,12 @@
       return;
     }
 
-    const status = getAssignmentStatus(assign);
+    const status = assign.serverStatus || getAssignmentStatus(assign);
     const dl = fmtDeadlineParts(assign.deadline);
     const op = fmtDeadlineParts(assign.openAt);
 
     // Post-Deadline Auto-Lock Screen
-    if (status === "closed") {
+    if (status === "closed" && !assign.resumeOnly) {
       const lang = U().getLang ? U().getLang() : "vi";
       const closedMsg = lang === "en"
         ? ("This assignment closed at " + dl.hhmm + " on " + dl.ddmmyyyy + ". You can no longer take this assignment.")
@@ -3152,7 +3180,7 @@
       '</div>' +
 
       '<div class="ql-footer">' +
-        '<button type="button" class="ql-cta-btn" data-lms="start-student-exam" data-id="' + esc(assign.id) + '">Bắt đầu làm bài</button>' +
+        '<button type="button" class="ql-cta-btn" data-lms="start-student-exam" data-id="' + esc(assign.id) + '">' + (assign.resumeOnly?"Kiểm tra bài đã nộp":"Bắt đầu làm bài") + '</button>' +
       '</div>' +
     '</div></div>';
 
@@ -3184,19 +3212,21 @@
       : loadAssignments().find(function (a) { return String(a.id) === String(assignId); });
     if (!assign) return;
     const isRemote = !!(active && active.isRemote && String(active.assign.id) === String(assign.id));
-    if (getAssignmentStatus(assign) === "closed") { refreshStudio(); return; }
+    if (!isRemote && getAssignmentStatus(assign) === "closed") { refreshStudio(); return; }
     const stId = U().$("lmsEntryStudent") ? U().$("lmsEntryStudent").value : "";
     const pin = U().$("lmsEntryPin") ? U().$("lmsEntryPin").value.trim() : "";
     if (!stId) { U().showToast("Vui lòng chọn tên của bạn trong danh sách.", "warning"); return; }
 
     let student = null;
     let attemptNo = 1;
+    const existing=loadDrafts()[assign.id+"__"+stId];
+    let ticket={attemptId:existing?.attemptId || crypto.randomUUID()};
     if (isRemote) {
       try {
         const resp = await fetch("/api/lms/verify-pin", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: assign.code, studentId: stId, pin: pin })
+          body: JSON.stringify({ code: assign.code, studentId: stId, pin: pin,attemptId:ticket.attemptId })
         });
         const data = await resp.json().catch(function () { return {}; });
         if (!resp.ok || !data.ok) {
@@ -3214,6 +3244,23 @@
           U().showToast((data && data.error) || "Mã PIN 4 số không chính xác. Vui lòng thử lại.", "error");
           return;
         }
+        if (data.completed && data.submission?.attemptId===ticket.attemptId &&
+            data.submission.snapshotHash===existing?.snapshotHash && data.submission.studentId===stId) {
+          const subs=loadSubmissions().filter(x=>x.id!==data.submission.id);
+          if (!saveSubmissions(subs.concat(data.submission))) return;
+          const drafts=loadDrafts();
+          delete drafts[assign.id+"__"+stId];
+          saveDrafts(drafts);
+          lmsState.remoteSubmission=data.submission;
+          lmsState.lastSubmissionId=data.submission.id;
+          refreshStudio();
+          return;
+        }
+        if(data.completed || data.snapshotHash!==assign.snapshotHash || data.student?.id!==stId){
+          U().showToast("Không khớp bản giao hoặc người học. Nháp được giữ nguyên.","error");
+          return;
+        }
+        ticket=data;
         student = data.student;
         attemptNo = Number(data.attemptNo) || 1;
       } catch (err) {
@@ -3240,7 +3287,7 @@
     const draftKey = assign.id + "__" + student.id;
     const drafts = loadDrafts();
     let sess = drafts[draftKey];
-    if (sess && Array.isArray(sess.questions) && sess.questions.length) {
+    if (sess && (!sess.attemptId || sess.attemptId===ticket.attemptId) && Array.isArray(sess.questions) && sess.questions.length) {
       sess.isRemote = isRemote;
       sess.verifiedPin = pin;
       U().showToast("Đã khôi phục bài làm đang dang dở của bạn.", "info");
@@ -3249,7 +3296,7 @@
         let opts = Array.isArray(q.options) ? q.options.slice() : [];
         let corr = Array.isArray(q.correct) ? q.correct.slice() : [];
         let optOrder = opts.map(function (_, idx) { return idx; });
-        if (assign.shuffleO && opts.length > 1) {
+        if (normalizeQType(q)==="MCQ" && assign.shuffleO && opts.length > 1) {
           const paired = opts.map(function (o, idx) { return { o: o, origIdx: idx, ok: corr.indexOf(idx) !== -1 }; });
           const sh = U().shuffleArray(paired);
           opts = sh.map(function (x) { return x.o; });
@@ -3276,11 +3323,29 @@
         startedAt: Date.now(),
         tabSwitches: 0
       };
-      drafts[draftKey] = sess;
-      saveDrafts(drafts);
     }
-
+    sess.assignCode=assign.code;
+    sess.draftRevision=ticket.draftRevision||0;
+    if(!ticket.draft && !existing)sess.lastSent=JSON.stringify(mapAnswers(sess));
+    if(ticket.draft && !existing){
+      for(const q of sess.questions){
+        const answer=ticket.draft[q.id];
+        if(answer==null)continue;
+        sess.answers[q.id]=normalizeQType(q)==="MCQ" && Array.isArray(answer)
+          ? answer.map(idx=>q.optOrder.indexOf(idx)).filter(idx=>idx>=0) : answer;
+      }
+      U().showToast("Đã khôi phục nháp máy chủ.","info");
+    }
+    sess.attemptId=ticket.attemptId;
+    sess.snapshotHash=ticket.snapshotHash;
+    if (ticket.end!=null) {
+      sess.end=Date.now()+(ticket.end-ticket.serverNow);
+      sess.monotonicEnd=performance.now()+(ticket.end-ticket.serverNow);
+      sess.totalSec=Math.max(1,Math.ceil((ticket.end-ticket.startedAt)/1000));
+      sess.remainingSec=Math.max(0,Math.ceil((ticket.end-ticket.serverNow)/1000));
+    }
     lmsState.studentSession = sess;
+    if (!persistStudentDraft()) { lmsState.studentSession=null; return; }
     attachExamMonitors(assign);
     refreshStudio();
   }
@@ -3290,7 +3355,7 @@
     if (!sess) return;
     const drafts = loadDrafts();
     drafts[sess.assignId + "__" + sess.studentId] = {
-      assignId: sess.assignId,
+      assignId: sess.assignId,assignCode:sess.assignCode,attemptId:sess.attemptId,snapshotHash:sess.snapshotHash,end:sess.end,
       studentId: sess.studentId,
       attemptNo: sess.attemptNo,
       questions: sess.questions,
@@ -3301,7 +3366,37 @@
       startedAt: sess.startedAt,
       tabSwitches: sess.tabSwitches
     };
-    saveDrafts(drafts);
+    const saved=saveDrafts(drafts);
+    if (sess.isRemote && !sess.sending && !sess.frozenAnswers) {
+      const answers=mapAnswers(sess), version=JSON.stringify(answers);
+      if (version!==sess.lastSent) {
+        clearTimeout(sess.draftTimer);
+        sess.draftTimer=setTimeout(async()=>{
+          if (sess.sending || sess.frozenAnswers || lmsState.studentSession!==sess) return;
+          if(sess.draftDone){sess.draftPending=true;return;}
+          let settle;
+          sess.draftDone=new Promise(resolve=>{settle=resolve;});
+          try {
+            const resp=await fetch("/api/lms/draft",{method:"POST",headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({code:sess.assignCode,studentId:sess.studentId,attemptId:sess.attemptId,
+                snapshotHash:sess.snapshotHash,pin:sess.verifiedPin,answers,draftRevision:sess.draftRevision}),signal:AbortSignal.timeout(15000)});
+            const ack=await resp.json();
+            if (!resp.ok || ack.attemptId!==sess.attemptId) throw Error();
+            sess.draftRevision=ack.draftRevision;
+            sess.lastSent=version;
+          } catch { if (sess===lmsState.studentSession && !sess.sending) U().showToast("Máy chủ chưa xác nhận nháp.","warning"); }
+          finally{
+            sess.draftDone=null;
+            settle();
+            if(sess.draftPending && sess===lmsState.studentSession && !sess.sending){
+              sess.draftPending=false;
+              persistStudentDraft();
+            }
+          }
+        },250);
+      }
+    }
+    return saved;
   }
 
   function detachExamMonitors() {
@@ -3360,7 +3455,10 @@
     if (sess.totalSec > 0) {
       sess.timerId = setInterval(function () {
         if (!lmsState.studentSession) { detachExamMonitors(); return; }
-        sess.remainingSec = Math.max(0, sess.remainingSec - 1);
+        if(lmsState.studentSession!==sess){clearInterval(sess.timerId);return;}
+        const left=Math.min((sess.end || sess.startedAt+sess.totalSec*1000)-Date.now(),
+          sess.monotonicEnd==null?Infinity:sess.monotonicEnd-performance.now());
+        sess.remainingSec=Math.max(0,Math.ceil(left/1000));
         persistStudentDraft();
         const el = U().$("lmsExamTimer");
         if (el) el.textContent = fmtDuration(sess.remainingSec);
@@ -3385,66 +3483,9 @@
     return false;
   }
 
-  function normalizeStudentText(s) {
-    return String(s || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[“”"'`]/g, "")
-      .replace(/\s+/g, " ")
-      .replace(/\s*([.,?!;:])\s*/g, "$1")
-      .replace(/[.]+$/, "")
-      .trim();
-  }
-
-  function gradeStudentQuestion(q, ans) {
-    const qt = normalizeQType(q);
-    const hasOpts = Array.isArray(q && q.options) && q.options.length > 0;
-
-    if (qt === "MCQ" && hasOpts) {
-      const picked = (Array.isArray(ans) ? ans.map(Number).filter(Number.isFinite) : []).slice().sort(function (a, b) { return a - b; });
-      const corr = (Array.isArray(q.correct) ? q.correct.map(Number).filter(Number.isFinite) : []).slice().sort(function (a, b) { return a - b; });
-      const ok = corr.length > 0 && picked.length === corr.length && picked.every(function (v, i) { return v === corr[i]; });
-      return { qId: q.id, q: q, picked: picked, userAnswer: picked, ok: ok };
-    }
-
-    if (qt === "TF_GROUP") {
-      const tfPick = (ans && typeof ans === "object" && !Array.isArray(ans)) ? ans : {};
-      const stmts = (Array.isArray(q.tfStatements) && q.tfStatements.length) ? q.tfStatements : (Array.isArray(q.statements) ? q.statements : []);
-      const keyMap = (q.tfAnswers && typeof q.tfAnswers === "object") ? q.tfAnswers : {};
-      let ok = false;
-      if (window.AIDigitizer && typeof window.AIDigitizer.scoreTfGroup === "function" && Object.keys(keyMap).length > 0) {
-        const res = window.AIDigitizer.scoreTfGroup(tfPick, keyMap);
-        ok = res.total > 0 && res.matched === res.total;
-      } else {
-        const keys = stmts.length ? stmts.map(function (st, idx) { return st.key || String.fromCharCode(97 + idx); }) : Object.keys(keyMap);
-        let matched = 0;
-        keys.forEach(function (k) {
-          if (typeof keyMap[k] === "boolean" && tfPick[k] === keyMap[k]) matched++;
-        });
-        ok = keys.length > 0 && matched === keys.length;
-      }
-      return { qId: q.id, q: q, picked: [], userAnswer: tfPick, ok: ok };
-    }
-
-    // SHORT_ANSWER, ORDERING, ESSAY, or fallback for optionless MCQ
-    const userText = typeof ans === "string" ? ans.trim() : "";
-    const expected = String(
-      (q && q.answerText)
-      || (Array.isArray(q && q.acceptedAnswers) ? q.acceptedAnswers.join(" | ") : "")
-      || ""
-    ).trim();
-    let ok = false;
-    if (userText && expected) {
-      if (window.AIDigitizer && typeof window.AIDigitizer.compareShortAnswer === "function") {
-        ok = !!window.AIDigitizer.compareShortAnswer(userText, expected);
-      }
-      if (!ok) {
-        const normUser = normalizeStudentText(userText);
-        const candidates = expected.split(/\s*[|\/]\s*/).map(normalizeStudentText).filter(Boolean);
-        ok = candidates.indexOf(normUser) !== -1 || normalizeStudentText(expected) === normUser;
-      }
-    }
-    return { qId: q.id, q: q, picked: [], userAnswer: userText, ok: ok };
+  function gradeStudentQuestion(q,ans) {
+    const result=QuizCore.grade(q,ans);
+    return {qId:q.id,q,picked:Array.isArray(ans)?ans:[],userAnswer:ans,result,ok:result.status==="correct"};
   }
 
   function renderStudentExamActive(root, assign) {
@@ -3495,6 +3536,8 @@
           '<button type="button" class="lms-opt-btn' + (tfVal === "False" ? " active" : "") + '" data-lms="pick-student-text-opt" data-val="False"><span class="lms-opt-key">F</span><span>False (Sai)</span></button>' +
         '</div>';
       }
+    } else if (qType==="ORDERING" && q.optionIds) {
+      answerAreaHtml=orderControls(q,curAns || [],false).replaceAll('data-sact="order-item"','data-lms="order-item"');
     } else {
       const textVal = typeof curAns === "string" ? curAns : "";
       const isEssay = qType === "ESSAY";
@@ -3671,20 +3714,7 @@
     renderStep1();
   }
 
-  async function finishStudentExam(assignId, isTimeout) {
-    const active = getActiveAssignmentForStudent();
-    const assign = (active && String(active.assign.id) === String(assignId))
-      ? active.assign
-      : loadAssignments().find(function (a) { return String(a.id) === String(assignId); });
-    const sess = lmsState.studentSession;
-    if (!assign || !sess) return;
-    detachExamMonitors();
-
-    const durationSec = Math.max(1, Math.round((Date.now() - sess.startedAt) / 1000));
-
-    // Incognito / Remote Cloud Submission (server-side grading + server-side parent email)
-    if (sess.isRemote) {
-      U().showToast(tr("Đang nộp bài và chấm điểm trên máy chủ..."), "info");
+  function mapAnswers(sess) {
       const mappedAnswers = {};
       (sess.questions || []).forEach(function (q) {
         const rawAns = sess.answers[q.id];
@@ -3699,33 +3729,79 @@
           mappedAnswers[String(q.id)] = rawAns !== undefined ? rawAns : "";
         }
       });
+      return mappedAnswers;
+  }
+
+  function showUnconfirmed(sess,assign){
+    const button=document.querySelector('[data-lms="submit-student-exam"]');
+    if(!button)return;
+    const card=button.closest(".ql-card");
+    if(!card)return;
+    card.innerHTML='<div class="ql-section"><h2>Chưa xác nhận bài nộp</h2><p>Giữ nguyên phần trả lời trên thiết bị. Thử gửi lại cùng lượt hoặc tải bài của bạn để báo giáo viên.</p>'+
+      '<button class="btn btn-primary" data-lms="submit-student-exam" data-id="'+esc(assign.id)+'">Nộp lại cùng lượt</button> <button class="btn btn-outline" id="lmsRescue">Tải phần trả lời</button></div>';
+    U().$("lmsRescue").onclick=()=>U().downloadBlob(new Blob([JSON.stringify({attemptId:sess.attemptId,
+      code:assign.code,answers:sess.frozenAnswers},null,2)],{type:"application/json"}),"bai-lam.json");
+  }
+  async function finishStudentExam(assignId, isTimeout) {
+    const active = getActiveAssignmentForStudent();
+    const assign = (active && String(active.assign.id) === String(assignId))
+      ? active.assign
+      : loadAssignments().find(function (a) { return String(a.id) === String(assignId); });
+    const sess = lmsState.studentSession;
+    if (!assign || !sess || sess.assignId!==assign.id || sess.sending) return;
+    detachExamMonitors();
+
+    const durationSec = Math.max(1, Math.round((Date.now() - sess.startedAt) / 1000));
+
+    // Incognito / Remote Cloud Submission (server-side grading + server-side parent email)
+    if (sess.isRemote) {
+      U().showToast(tr("Đang nộp bài và chấm điểm trên máy chủ..."), "info");
+      if (sess.sending) return;
+      sess.sending=true;
+      clearTimeout(sess.draftTimer);
+      // Send immediately to respect the deadline. Drain the outstanding draft
+      // before exposing the receipt/retry screen so a reload cannot cancel it.
+      sess.draftPending=false;
+      const pendingDraft=sess.draftDone;
+      const mappedAnswers=sess.frozenAnswers ||= mapAnswers(sess);
+      function unconfirmed(){
+        if(sess!==lmsState.studentSession)return;
+        sess.sending=false;
+        showUnconfirmed(sess,assign);
+      }
       try {
-        const resp = await fetch("/api/lms/public-submit", {
+        const resp = await fetch("/api/lms/public-submit", {signal:AbortSignal.timeout(15000),
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             code: assign.code,
             studentId: sess.studentId,
             pin: sess.verifiedPin || "",
-            answers: mappedAnswers,
+            snapshotHash:sess.snapshotHash,attemptId:sess.attemptId,answers: mappedAnswers,
             durationSeconds: durationSec,
             tabSwitches: sess.tabSwitches || 0,
             lang: U().getLang ? U().getLang() : "vi"
           })
         });
         const data = await resp.json().catch(function () { return {}; });
-        if (!resp.ok || !data.ok || !data.submission) {
+        if(pendingDraft)await pendingDraft;
+        if (sess!==lmsState.studentSession) return;
+        if (!resp.ok || !data.ok || data.submission?.attemptId!==sess.attemptId || data.submission.snapshotHash!==sess.snapshotHash) {
+          unconfirmed();
           U().showToast((data && data.error) || tr("Nộp bài thất bại. Vui lòng thử lại."), "error");
-          attachExamMonitors(assign);
           return;
         }
         lmsState.remoteSubmission = data.submission;
         const subs = loadSubmissions();
         if (!subs.some(function (s) { return String(s.id) === String(data.submission.id); })) {
           subs.push(data.submission);
-          saveSubmissions(subs);
+          if (!saveSubmissions(subs)) { unconfirmed(); return; }
         }
 
+        if(data.submission.fromDraft){
+          U().showToast("Máy chủ đã chốt nháp trước hạn. Phần nhập muộn chỉ lưu trên máy.","warning");
+          if(!U().saveJSON("uet_lms_late_"+sess.attemptId,{attemptId:sess.attemptId,answers:mappedAnswers})){unconfirmed();return;}
+        }
         const drafts = loadDrafts();
         delete drafts[sess.assignId + "__" + sess.studentId];
         saveDrafts(drafts);
@@ -3737,8 +3813,9 @@
         refreshStudio();
         return;
       } catch (err) {
+        if(pendingDraft)await pendingDraft;
+        unconfirmed();
         U().showToast(tr("Lỗi kết nối khi nộp bài. Vui lòng thử lại."), "error");
-        attachExamMonitors(assign);
         return;
       }
     }
@@ -3748,13 +3825,14 @@
     });
     const correctCount = records.filter(function (r) { return r.ok; }).length;
     const total = records.length || 1;
-    const score10 = Math.round((correctCount / total) * 100) / 10;
+    const totals=QuizCore.total(records);
+    const score10=totals.score===null?null:Number(totals.score);
 
     const student = loadStudents().find(function (s) { return String(s.id) === String(sess.studentId); })
       || getAssignedStudentsFor(assign).find(function (s) { return String(s.id) === String(sess.studentId); });
     const resolvedParentEmail = getStudentParentEmail(student);
     const sub = {
-      id: "sub_" + Date.now(),
+      id: "sub_" + crypto.randomUUID(),attemptId:sess.attemptId,totals,
       assignmentId: assign.id,
       quizTitle: assign.title,
       studentId: sess.studentId,
@@ -3778,10 +3856,10 @@
     // Persist submission FIRST so async email status updates always find the saved record
     const subs = loadSubmissions();
     subs.push(sub);
-    saveSubmissions(subs);
+    if (!saveSubmissions(subs)) return;
     syncAssignmentsToCloud([assign], true).catch(function () { /* ensure attempt is synced for parent email link */ });
 
-    if (student && resolvedParentEmail && assign.parentEmailEnabled !== false && assign.notifyParent !== false) {
+    if (score10!==null && assign.revealMode==="immediate" && student && resolvedParentEmail && assign.parentEmailEnabled !== false && assign.notifyParent !== false) {
       dispatchParentReportEmail(assign, student, sub, { interactive: false });
     }
 
@@ -3801,7 +3879,7 @@
     if (!sub) { lmsState.lastSubmissionId = null; renderStudentAssignmentView(root); return; }
     const now = Date.now();
     const deadMs = assign.deadline ? new Date(assign.deadline).getTime() : 0;
-    const canReveal = assign.revealMode === "immediate" || (deadMs && now > deadMs) || lmsState.openedViaReviewLink;
+    const canReveal = assign.revealMode === "immediate" || (deadMs && now > deadMs);
     const dl = fmtDeadlineParts(assign.deadline);
     const letters = U().LETTERS || ["A", "B", "C", "D", "E"];
     const askedSet = new Set(sub.askTeacherIds || []);
@@ -3832,12 +3910,12 @@
         '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
           '<button type="button" class="btn btn-outline btn-sm" data-lms="preview-sub-a4" data-sub="' + esc(sub.id) + '">🖨️ ' + esc(tr("Xem & In phiếu A4")) + '</button>' +
           '<button type="button" class="btn btn-primary btn-sm" data-lms="export-sub-pdf-qr" data-sub="' + esc(sub.id) + '">📄 ' + esc(tr("Xuất PDF + QR")) + '</button>' +
-          (!lmsState.openedViaReviewLink ? '<button type="button" class="ql-back-btn" data-lms-nav="gradebook">' + ICONS.arrowLeft + '<span>Xem sổ điểm</span></button>' : '') +
+          (U().state.user && !lmsState.openedViaReviewLink ? '<button type="button" class="ql-back-btn" data-lms-nav="gradebook">' + ICONS.arrowLeft + '<span>Xem sổ điểm</span></button>' : '') +
         '</div>' +
       '</div>' +
 
       '<div class="lms-kpi-row">' +
-        '<div class="lms-kpi"><span class="lms-kpi-k">Điểm số</span><span class="lms-kpi-v">' + Number(sub.score10).toFixed(1) + ' / 10</span></div>' +
+        '<div class="lms-kpi"><span class="lms-kpi-k">Điểm số</span><span class="lms-kpi-v">' + (sub.score10==null?"Chờ chấm":Number(sub.score10).toFixed(sub.rulesVersion || sub.totals ? 2 : 1)) + ' / 10</span></div>' +
         '<div class="lms-kpi"><span class="lms-kpi-k">Số câu đúng</span><span class="lms-kpi-v">' + sub.correctCount + ' / ' + sub.totalQuestions + '</span></div>' +
         '<div class="lms-kpi"><span class="lms-kpi-k">Chuyển tab</span><span class="lms-kpi-v">' + (sub.tabSwitches || 0) + '</span></div>' +
       '</div>' +
@@ -3872,7 +3950,11 @@
                 const pKeys = Object.keys(tfPick);
                 const kKeys = Object.keys(tfKey);
                 pickTxt = pKeys.length ? pKeys.map(function (k) { return k + ": " + (tfPick[k] ? "Đúng" : "Sai"); }).join(" | ") : "Chưa trả lời";
-                corrTxt = kKeys.length ? kKeys.map(function (k) { return k + ": " + (tfKey[k] ? "Đúng" : "Sai"); }).join(" | ") : "—";
+                corrTxt = kKeys.length ? kKeys.map(function (k) { return k + ": " + ([true,"T"].includes(tfKey[k]) ? "Đúng" : "Sai"); }).join(" | ") : "—";
+              } else if(qt==="ORDERING"){
+                const names=ids=>(ids||[]).map(id=>q.options[q.optionIds.indexOf(id)]).join(" → ");
+                pickTxt=names(r.userAnswer)||"Chưa trả lời";
+                corrTxt=names(q.order);
               } else {
                 pickTxt = (typeof r.userAnswer === "string" && r.userAnswer.trim()) ? r.userAnswer.trim() : "Chưa trả lời";
                 corrTxt = String(q.answerText || (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers.join(" | ") : "") || "—").trim() || "—";
@@ -3880,7 +3962,7 @@
 
               return '<div class="lms-review-item ' + (r.ok ? "is-ok" : "is-bad") + '">' +
                 '<div class="lms-review-top">' +
-                  '<strong>Câu ' + (idx + 1) + ' · ' + (r.ok ? "Đúng" : "Sai") + '</strong>' +
+                  '<strong>Câu ' + (idx + 1) + ' · ' + assessmentLabel(r) + '</strong>' +
                   '<button type="button" class="lms-ask-btn' + (isAsked ? " active" : "") + '" data-lms="toggle-ask-teacher" data-sub="' + esc(sub.id) + '" data-qid="' + esc(r.qId) + '">' +
                     ICONS.flag + ' <span>' + (isAsked ? "Đã đánh dấu hỏi giáo viên" : "Chưa hiểu câu này") + '</span>' +
                   '</button>' +
@@ -3904,7 +3986,7 @@
       '</div></div></div>';
       return;
     }
-    const sub = findSubmissionById(lmsState.activeReceiptId);
+    const sub = lmsState.remoteError?null:findSubmissionById(lmsState.activeReceiptId);
     if (!sub) {
       const err = lmsState.remoteError;
       root.innerHTML = '<div class="ql-wrap"><div class="ql-card"><div class="ql-section" style="text-align:center;padding:36px">' +
@@ -3930,7 +4012,7 @@
       '</div>' +
 
       '<div class="lms-kpi-row">' +
-        '<div class="lms-kpi"><span class="lms-kpi-k">Điểm số</span><span class="lms-kpi-v">' + Number(sub.score10).toFixed(1) + ' / 10</span></div>' +
+        '<div class="lms-kpi"><span class="lms-kpi-k">Điểm số</span><span class="lms-kpi-v">' + (sub.score10==null?"Chờ chấm":Number(sub.score10).toFixed(sub.rulesVersion || sub.totals ? 2 : 1)) + ' / 10</span></div>' +
         '<div class="lms-kpi"><span class="lms-kpi-k">Thời gian hoàn thành</span><span class="lms-kpi-v">' + fmtDuration(sub.durationSec) + '</span></div>' +
         '<div class="lms-kpi"><span class="lms-kpi-k">Ngày nộp</span><span class="lms-kpi-v" style="font-size:.95rem">' + esc(fmtDeadlineParts(sub.submittedAt).full) + '</span></div>' +
       '</div>' +
@@ -3990,7 +4072,7 @@
     const records = Array.isArray(sub.records) ? sub.records : [];
     const totalQ = Number(sub.totalQuestions) || records.length || 0;
     const correctCnt = Number(sub.correctCount) || records.filter(function (r) { return r && r.ok; }).length;
-    const score10 = Number.isFinite(Number(sub.score10)) ? Number(sub.score10).toFixed(1) : "0.0";
+    const score10 = Number.isFinite(Number(sub.score10)) ? (sub.score10==null?"Chờ chấm":Number(sub.score10).toFixed(sub.rulesVersion || sub.totals ? 2 : 1)) : "0.0";
 
     const recordsHtml = records.length === 0
       ? '<div class="lms-empty" style="padding:20px">Kh\u00f4ng c\u00f3 b\u1ea3n ghi t\u1eebng c\u00e2u h\u1ecfi cho l\u1ea7n l\u00e0m b\u00e0i n\u00e0y.</div>'
@@ -4026,7 +4108,7 @@
 
           return '<div class="lms-review-item ' + (r && r.ok ? "is-ok" : "is-bad") + '" style="margin-bottom:10px">' +
             '<div class="lms-review-top">' +
-              '<strong>C\u00e2u ' + (idx + 1) + ' \u00b7 ' + (r && r.ok ? "\u0110\u00fang" : "Sai") + '</strong>' +
+              '<strong>C\u00e2u ' + (idx + 1) + ' \u00b7 ' + assessmentLabel(r) + '</strong>' +
             '</div>' +
             (instrTxt ? '<div class="muted" style="font-size:.82rem;margin:4px 0">📋 ' + U().renderRich(instrTxt) + '</div>' : '') +
             (ctxTxt ? '<details style="margin:6px 0;padding:8px 10px;border-radius:8px;background:var(--bg2);border:1px solid var(--border)"><summary style="cursor:pointer;font-size:.82rem;font-weight:700;color:var(--brand)">📌 Xem \u0111o\u1ea1n v\u0103n / ng\u1eef li\u1ec7u</summary><div class="rich-text" style="margin-top:6px;font-size:.88rem;line-height:1.55">' + U().renderRich(ctxTxt) + '</div></details>' : '') +
@@ -4089,6 +4171,25 @@
     if (topClose) topClose.addEventListener("click", closeModal);
     if (botClose) botClose.addEventListener("click", closeModal);
     if (overlay) overlay.addEventListener("click", function (ev) { if (ev.target === overlay) closeModal(); });
+    if (overlay && U().state.user && !lmsState.openedViaReviewLink && sub.snapshotHash) {
+      for (const rec of sub.records || []) {
+        if (rec.q.qType!=="ESSAY" || !rec.userAnswer) continue;
+        const row=document.createElement("form");
+        row.innerHTML='<label class="field">'+esc(rec.q.text)+' • Điểm %<input type="number" required min="0" max="100" step="1" value="'+(rec.percent??"")+'"></label><button class="btn btn-primary">Lưu điểm</button>';
+        row.onsubmit=async e=>{
+          e.preventDefault();
+          try {
+            const resp=await fetch("/api/lms/grade",{method:"POST",headers:teacherHeaders(),
+              body:JSON.stringify({id:sub.id,qId:rec.qId,percent:row.querySelector("input").valueAsNumber})});
+            if (!resp.ok) throw Error();
+            const {submission}=await resp.json();
+            if (!saveSubmissions(loadSubmissions().map(x=>x.id===sub.id?submission:x))) return;
+            closeModal();refreshStudio();
+          } catch { U().showToast("Lưu điểm thất bại. Vui lòng thử lại.","error"); }
+        };
+        overlay.firstElementChild.appendChild(row);
+      }
+    }
     if (a4Btn) a4Btn.addEventListener("click", function () { openStudentA4PreviewModal(sub.id); });
     if (pdfBtn) pdfBtn.addEventListener("click", function () { exportStudentA4Pdf(sub.id); });
     return true;
@@ -4150,16 +4251,24 @@
     else if (act === "edit-feedback-rules") openFeedbackRulesModal();
     else if (act === "del-assignment") {
       const id = b.getAttribute("data-id");
-      U().showConfirm("Xóa bài giao", "Bạn có chắc muốn xóa bài tập đã giao này?", function () {
-        saveAssignments(loadAssignments().filter(function (a) { return a.id !== id; }));
-        U().showToast("Đã xóa bài giao.", "success");
-        refreshStudio();
+      U().showConfirm("Thu hồi bài giao", "Ngừng nhận bài theo mã này và giữ lại sổ điểm?", async function () {
+        const a=loadAssignments().find(x=>x.id===id);
+        if(!a)return;
+        try {
+          const response=await fetch("/api/lms/assignments/revoke",{method:"POST",headers:teacherHeaders(),
+            body:JSON.stringify({code:a.code,id}),signal:AbortSignal.timeout(15000)});
+          const ack=await response.json();
+          if(!response.ok || !ack.revoked || ack.id!==id)throw Error();
+          if(!saveAssignments(loadAssignments().map(x=>x.id===id?{...x,revoked:true}:x),true))return;
+          U().showToast("Đã thu hồi. Sổ điểm được giữ nguyên.","success");
+          refreshStudio();
+        }catch{U().showToast("Chưa xác nhận thu hồi. Vui lòng thử lại.","error");}
       });
     }
     else if (act === "copy-assign-link") {
       U().copyText(buildAssignmentUrl(b.getAttribute("data-code")), "liên kết bài tập");
     }
-    else if (act === "open-student-entry") openStudentAssignment(b.getAttribute("data-code"));
+    else if (act === "open-student-entry") openStudentAssignment(b.getAttribute("data-code"),{teacherPreview:true});
     else if (act === "open-gradebook") {
       lmsState.selectedAssignmentId = b.getAttribute("data-id");
       if (window.UETStudio && typeof window.UETStudio.openLmsScreen === "function") window.UETStudio.openLmsScreen("gradebook");
@@ -4231,7 +4340,7 @@
           if (typeof fetch === "function") {
             fetch("/api/lms/submissions/delete", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: teacherHeaders(),
               body: JSON.stringify({
                 id: target.id || subId,
                 studentId: target.studentId || stId,
@@ -4255,6 +4364,14 @@
       });
     }
     else if (act === "start-student-exam") startStudentExam(b.getAttribute("data-id"));
+    else if (act==="order-item") {
+      const sess=lmsState.studentSession;
+      if (!sess || sess.sending) return true;
+      const q=sess.questions[sess.idx];
+      sess.answers[q.id]=toggleOrder(sess.answers[q.id]||[],b.dataset.id);
+      persistStudentDraft();
+      refreshStudio();
+    }
     else if (act === "pick-student-opt") {
       const sess = lmsState.studentSession;
       if (!sess) return true;

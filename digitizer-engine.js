@@ -283,19 +283,35 @@
     return chunks;
   }
 
-  function buildChunkUserPrompt(chunk, opts) {
+  function buildChunkUserPromptParams(chunk, opts) {
     const o = opts || {};
     const autoSolveFlag = o.autoSolve ? "[AUTO_SOLVE=TRUE]" : "[AUTO_SOLVE=FALSE]";
     const subjectHint = o.subject && o.subject !== "auto" ? ("[SUBJECT=" + o.subject + "] ") : "";
-    let prompt = autoSolveFlag + " " + subjectHint + "\n";
-    if (chunk.total > 1) {
-      prompt += "[CHUNK " + (chunk.index + 1) + "/" + chunk.total + " | Pages " + chunk.pageStart + "-" + chunk.pageEnd + "]\n";
+    const chunkHeader = chunk.total > 1
+      ? ("[CHUNK " + (chunk.index + 1) + "/" + chunk.total + " | Pages " + chunk.pageStart + "-" + chunk.pageEnd + "]\n")
+      : "";
+    const overlapBlock = chunk.overlap
+      ? ("[PREVIOUS_CONTEXT_ONLY_DO_NOT_REPEAT]\n" + chunk.overlap + "\n[/PREVIOUS_CONTEXT_ONLY_DO_NOT_REPEAT]\n\n")
+      : "";
+    return {
+      autoSolveFlag: autoSolveFlag,
+      subjectHint: subjectHint,
+      chunkHeader: chunkHeader,
+      overlapBlock: overlapBlock,
+      text: String(chunk.text || "")
+    };
+  }
+
+  function buildChunkUserPrompt(chunk, opts) {
+    const o = opts || {};
+    const params = buildChunkUserPromptParams(chunk, o);
+    const tpl = typeof o.template === "string" ? o.template : "";
+    if (!tpl) {
+      throw new Error("RUNTIME_PROMPT_REQUIRED:converter.chunk_user");
     }
-    if (chunk.overlap) {
-      prompt += "[PREVIOUS_CONTEXT_ONLY_DO_NOT_REPEAT]\n" + chunk.overlap + "\n[/PREVIOUS_CONTEXT_ONLY_DO_NOT_REPEAT]\n\n";
-    }
-    prompt += "Chuy\u1ec3n \u0111\u1ed5i 100% n\u1ed9i dung h\u1ecdc li\u1ec7u sau sang Markdown chu\u1ea9n c\u1ea5u tr\u00fac:\n\n" + chunk.text;
-    return prompt;
+    return tpl.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (match, key) {
+      return Object.prototype.hasOwnProperty.call(params, key) ? params[key] : match;
+    });
   }
 
   async function runWithConcurrency(items, concurrency, workerFn, signal) {
@@ -313,7 +329,10 @@
 
     const workers = [];
     for (let i = 0; i < limit; i++) workers.push(runner());
-    await Promise.all(workers);
+    const settled=await Promise.allSettled(workers);
+    const error=settled.find(x=>x.status==="rejected");
+    if(error)throw error.reason;
+    signal?.throwIfAborted();
     return results;
   }
 
@@ -497,6 +516,11 @@
     const nonEmptyMcq = mcqOptions.filter(Boolean);
     const correctIndices = qType === "MCQ" ? parseMcqAnswerIndices(answerRaw, nonEmptyMcq.length) : [];
     const tfAnswers = qType === "TF_GROUP" ? parseTfAnswerLine(answerRaw) : {};
+    const ordering={};
+    if(qType==="ORDERING" && nonEmptyMcq.length>=2 && /^[A-E](?:\s*(?:>|→|,)\s*[A-E])+$/i.test(answerRaw.trim())){
+      ordering.optionIds=nonEmptyMcq.map((_,i)=>"dq_"+qNumber+"_"+metaCtx.seq+"_"+LETTERS[i]);
+      ordering.order=answerRaw.toUpperCase().match(/[A-E]/g).map(k=>ordering.optionIds[LETTERS.indexOf(k)]);
+    }
     let stemText = stemLines.join("\n").trim();
     let inheritedStem = false;
     if (!stemText && metaCtx.activeInstruction && (nonEmptyMcq.length >= 2 || tfStatements.length > 0 || answerRaw)) {
@@ -511,6 +535,7 @@
       type: qType === "MCQ" ? (correctIndices.length > 1 ? "Checkbox" : "Multiple Choice") : qType,
       text: stemText,
       inheritedStem: inheritedStem,
+      ...ordering,
       options: mcqOptions,
       correct: correctIndices,
       tfStatements: tfStatements,
@@ -749,8 +774,9 @@
     }
 
     return {
-      append: function (deltaText) {
+      append: function (deltaText, deferSnapshot) {
         rawBuffer += String(deltaText || "");
+        if (deferSnapshot) return rawBuffer.length;
         return parseDocument(rawBuffer, false);
       },
       finish: function () {
@@ -814,21 +840,10 @@
       .toLowerCase();
   }
 
-  function compareShortAnswer(userInput, expectedRaw) {
-    const u = normalizeShortAnswer(userInput);
-    if (!u) return false;
-    const variants = String(expectedRaw || "").split(/[\/|;]/).map(normalizeShortAnswer).filter(Boolean);
-    if (variants.indexOf(u) !== -1) return true;
-    // Smart numeric comparison (handles 98,0 vs 98.0 vs 98)
-    const uNum = Number(u.replace(",", "."));
-    if (Number.isFinite(uNum) && /^[+-]?\d+(?:[.,]\d+)?$/.test(u)) {
-      for (let i = 0; i < variants.length; i++) {
-        if (/^[+-]?\d+(?:[.,]\d+)?$/.test(variants[i]) && Number(variants[i].replace(",", ".")) === uNum) {
-          return true;
-        }
-      }
-    }
-    return u === normalizeShortAnswer(expectedRaw);
+  function compareShortAnswer(userInput, expectedRaw, numeric) {
+    const core = typeof module !== "undefined" && module.exports ? require("./quiz-core") : window.QuizCore;
+    const values = Array.isArray(expectedRaw) ? expectedRaw : [expectedRaw];
+    return values.some(value => core.compare(userInput, value, numeric));
   }
 
   /* ==================== 6. BACKWARD COMPATIBILITY CONVERTER ==================== */
@@ -1069,6 +1084,7 @@
     QUESTION_TYPES: QUESTION_TYPES,
     stripRepeatedHeadersFooters: stripRepeatedHeadersFooters,
     buildSmartChunks: buildSmartChunks,
+    buildChunkUserPromptParams: buildChunkUserPromptParams,
     buildChunkUserPrompt: buildChunkUserPrompt,
     runWithConcurrency: runWithConcurrency,
     extractDeltaFromSseLine: extractDeltaFromSseLine,

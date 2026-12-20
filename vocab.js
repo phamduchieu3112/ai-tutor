@@ -579,8 +579,8 @@
     load: function () {
       let raw;
       try {
-        raw = localStorage.getItem(this.key);
-        this.pendingSync = localStorage.getItem(PENDING_SYNC_KEY) === "true";
+        raw = localStorage.getItem(U()?.storageKey(this.key) || this.key);
+        this.pendingSync = localStorage.getItem(U()?.storageKey(PENDING_SYNC_KEY) || PENDING_SYNC_KEY) === "true";
       } catch (e) {
         this.blocked = true;
         toast("Không truy cập được bộ nhớ trình duyệt. Hãy bật quyền lưu trữ rồi tải lại trang.", "error");
@@ -644,7 +644,7 @@
 
     persist: function (next) {
       try {
-        localStorage.setItem(this.key, JSON.stringify(next));
+        localStorage.setItem(U()?.storageKey(this.key) || this.key, JSON.stringify(next));
         return true;
       } catch (e) {
         toast("Không thể lưu: bộ nhớ đầy hoặc bị chặn. Hãy xuất JSON ngay.", "error");
@@ -655,8 +655,8 @@
     setPendingSync: function (flag) {
       this.pendingSync = !!flag;
       try {
-        if (this.pendingSync) localStorage.setItem(PENDING_SYNC_KEY, "true");
-        else localStorage.removeItem(PENDING_SYNC_KEY);
+        if (this.pendingSync) localStorage.setItem(U()?.storageKey(PENDING_SYNC_KEY) || PENDING_SYNC_KEY, "true");
+        else localStorage.removeItem(U()?.storageKey(PENDING_SYNC_KEY) || PENDING_SYNC_KEY);
       } catch (e) { /* ignore */ }
     },
 
@@ -767,9 +767,16 @@
         const res = await fetch("/api/vocab/sync", {
           method: "PUT",
           headers: headers,
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),signal:AbortSignal.timeout(15000)
         });
-        if (!res.ok) throw new Error("HTTP " + res.status);
+        const ack=await res.json();
+        if (!res.ok || !ack.ok) throw new Error("HTTP " + res.status);
+        if(this.getCurrentUser()?.email!==user.email)return false;
+        if(!sameData(payload,this.exportData())){
+          this.setPendingSync(true);
+          this.scheduleDebouncedSync();
+          return false;
+        }
         this.setPendingSync(false);
         this.syncStatus = "synced";
         renderAuthBadge();
@@ -804,9 +811,10 @@
       try {
         const headers = { "X-User-Email": user.email };
         if (user.credential) headers["Authorization"] = "Bearer " + user.credential;
-        const res = await fetch("/api/vocab/sync", { headers: headers });
+        const res = await fetch("/api/vocab/sync", {headers,signal:AbortSignal.timeout(15000)});
         if (!res.ok) throw new Error("HTTP " + res.status);
         const json = await res.json();
+        if(this.getCurrentUser()?.email!==user.email)return;
         const remote = json && json.data ? json.data : null;
 
         let migratedMap = {};
@@ -816,17 +824,17 @@
         if (isRemoteEmpty(remote)) {
           // First-login Auto-Migration: Local has vocab data, remote has none
           const hadCustomLocal = hasLocalCustomModifications(this.data);
-          await this.pushToCloud(hadCustomLocal && !migratedMap[emailKey]);
+          if (hadCustomLocal || this.pendingSync) await this.pushToCloud(hadCustomLocal && !migratedMap[emailKey]);
           migratedMap[emailKey] = Date.now();
           try { localStorage.setItem(MIGRATED_USERS_KEY, JSON.stringify(migratedMap)); } catch (e) { /* */ }
         } else {
           const merged = mergeStates(this.data, remote);
           if (!sameData(merged, this.data)) {
-            this.persist(merged);
+            if(!this.persist(merged))throw Error("Chưa lưu từ vựng");
             this.data = merged;
             render();
           }
-          if (this.pendingSync || !sameData(merged, remote)) {
+          if (this.pendingSync || !sameData(merged, normalize(remote))) {
             await this.pushToCloud(false);
           } else {
             this.syncStatus = "synced";
@@ -1432,8 +1440,10 @@
     const listEl = $("vsDeckList");
     if (!listEl) return;
     const decks = activeDecks();
+    const counts=new Map();
+    for (const w of activeWords()) counts.set(w.deckId,(counts.get(w.deckId)||0)+1);
     listEl.innerHTML = decks.map(function (d) {
-      const cnt = activeWords().filter(function (w) { return w.deckId === d.id; }).length;
+      const cnt=counts.get(d.id)||0;
       return '<div class="vs-panel vs-deck-panel">' +
         '<span class="vs-deck-icon">' + ico("folder") + "</span>" +
         "<h2>" + esc(d.name) + "</h2>" +
@@ -2091,9 +2101,26 @@
     return targets;
   }
 
+  const _vocabRuntimePromptCache = Object.create(null);
+  async function fetchVocabRuntimePrompt(taskId, signal) {
+    if (_vocabRuntimePromptCache[taskId]) return _vocabRuntimePromptCache[taskId];
+    const res = await fetch("/api/ai/runtime-prompts?task=" + encodeURIComponent(taskId), { method: "GET", cache: "no-store", signal: signal });
+    if (!res.ok) throw new Error("RUNTIME_PROMPT_UNAVAILABLE:" + taskId);
+    const data = await res.json();
+    if (!data || !data.ok || typeof data.template !== "string") throw new Error("RUNTIME_PROMPT_INVALID:" + taskId);
+    const parsed = JSON.parse(data.template);
+    _vocabRuntimePromptCache[taskId] = parsed;
+    return parsed;
+  }
+  function interpolateVocabTpl(tpl, vars) {
+    return String(tpl || "").replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (m, k) {
+      return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k] == null ? "" : vars[k]) : m;
+    });
+  }
+
   async function callFastVocabAI(opts) {
-    const sysText = String((opts && opts.system) || "Return strict JSON only.");
-    const userText = String((opts && opts.user) || "");
+    const taskId = String((opts && opts.taskId) || "");
+    const taskParams = (opts && opts.params && typeof opts.params === "object") ? opts.params : {};
     const maxTokens = Number((opts && opts.maxTokens) || 256);
     const temperature = typeof (opts && opts.temperature) === "number" ? opts.temperature : 0;
     const timeoutMs = Number((opts && opts.timeoutMs) || 8000);
@@ -2111,37 +2138,43 @@
 
       try {
         let res;
-        if (t.mode === "direct" && t.provider === "gemini") {
-          res = await fetch(t.endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": t.key },
-            signal: ctrl ? ctrl.signal : undefined,
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: sysText }] },
-              contents: [{ role: "user", parts: [{ text: userText }] }],
-              generationConfig: {
+        if (t.mode === "direct") {
+          const cfg = await fetchVocabRuntimePrompt(taskId, ctrl ? ctrl.signal : undefined);
+          const sysText = String(cfg.system || cfg.defaultSystem || "");
+          const userText = interpolateVocabTpl(cfg.userTemplate || "", taskParams);
+          if (!sysText || !userText) throw new Error("RUNTIME_PROMPT_EMPTY:" + taskId);
+          if (t.provider === "gemini") {
+            res = await fetch(t.endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "x-goog-api-key": t.key },
+              signal: ctrl ? ctrl.signal : undefined,
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: sysText }] },
+                contents: [{ role: "user", parts: [{ text: userText }] }],
+                generationConfig: {
+                  temperature: temperature,
+                  maxOutputTokens: maxTokens,
+                  responseMimeType: "application/json",
+                  thinkingConfig: { thinkingBudget: 0 }
+                }
+              })
+            });
+          } else {
+            res = await fetch(t.endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "Authorization": "Bearer " + t.key },
+              signal: ctrl ? ctrl.signal : undefined,
+              body: JSON.stringify({
+                model: t.model,
+                messages: [{ role: "system", content: sysText }, { role: "user", content: userText }],
                 temperature: temperature,
-                maxOutputTokens: maxTokens,
-                responseMimeType: "application/json",
-                thinkingConfig: { thinkingBudget: 0 }
-              }
-            })
-          });
-        } else if (t.mode === "direct") {
-          res = await fetch(t.endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Authorization": "Bearer " + t.key },
-            signal: ctrl ? ctrl.signal : undefined,
-            body: JSON.stringify({
-              model: t.model,
-              messages: [{ role: "system", content: sysText }, { role: "user", content: userText }],
-              temperature: temperature,
-              max_tokens: maxTokens,
-              response_format: { type: "json_object" }
-            })
-          });
+                max_tokens: maxTokens,
+                response_format: { type: "json_object" }
+              })
+            });
+          }
         } else {
-          // Server /api/ai/proxy expects TOP-LEVEL model, systemInstruction, contents, generationConfig
+          // Server /api/ai/proxy renders promptTask server-side
           const u = U() && U().state && U().state.user;
           const hdr = { "Content-Type": "application/json" };
           if (u && u.email) hdr["X-User-Email"] = u.email;
@@ -2159,8 +2192,7 @@
             body: JSON.stringify({
               model: t.model,
               stream: false,
-              systemInstruction: { parts: [{ text: sysText }] },
-              contents: [{ role: "user", parts: [{ text: userText }] }],
+              promptTask: { taskId: taskId, params: taskParams },
               generationConfig: genCfg
             })
           });
@@ -2324,16 +2356,18 @@
 
     const lang = (U() && U().state && U().state.lang) || "vi";
     const langCode = lang === "en" ? "EN" : (lang === "ja" ? "JA" : "VI");
-    const prompt =
-      "Dir:" + direction + "|Prompt:" + (direction === "vi-en" ? (wordObj && wordObj.vi || "") : (wordObj && wordObj.en || "")) +
-      "|Ref:" + expectedStr + "|Ans:" + String(userInput || "").trim() +
-      "\nGrade semantic equivalence. Accept valid synonyms/phrasing. Minor typo=PARTIAL(60-85). Wrong meaning=INCORRECT(0-40)." +
-      '\nReturn strict JSON ONLY: {"s":"CORRECT|PARTIAL|INCORRECT","p":0-100,"f":"<1 short sentence in ' + langCode + '>"}';
+    const promptVal = direction === "vi-en" ? (wordObj && wordObj.vi || "") : (wordObj && wordObj.en || "");
 
     try {
       const parsed = await callFastVocabAI({
-        system: "Strict bilingual vocab grader. Output compact JSON only.",
-        user: prompt,
+        taskId: "vocab.grade_semantic",
+        params: {
+          direction: String(direction || "vi-en"),
+          prompt: promptVal,
+          expected: expectedStr,
+          answer: String(userInput || "").trim(),
+          langCode: langCode
+        },
         temperature: 0,
         maxTokens: 120,
         timeoutMs: 7000
@@ -2354,12 +2388,13 @@
       setGradeCache(cacheKey, out);
       return out;
     } catch (err) {
-      console.warn("[VocabStudio AI] Tier 2 semantic grading fallback:", err && err.message);
+      console.warn("[VocabStudio AI] Tier 2 semantic grading needs manual check:", err && err.message);
       return {
-        tier: 1,
-        status: "INCORRECT",
-        score: 0,
-        feedback: "AI ch\u1ea5m ng\u1eef ngh\u0129a t\u1ea1m kh\u00f4ng kh\u1ea3 d\u1ee5ng \u2014 \u0111\u00e3 \u0111\u1ed1i chi\u1ebfu theo \u0111\u00e1p \u00e1n chu\u1ea9n.",
+        tier: 2,
+        status: "needs_manual_check",
+        needsManualCheck: true,
+        score: null,
+        feedback: "AI ch\u1ea5m ng\u1eef ngh\u0129a t\u1ea1m ch\u01b0a kh\u1ea3 d\u1ee5ng \u2014 vui l\u00f2ng t\u1ef1 \u0111\u1ed1i chi\u1ebfu \u0111\u00e1p \u00e1n chu\u1ea9n (ch\u01b0a ch\u1ea5m 0, kh\u00f4ng h\u1ea1 th\u00e0nh th\u1ea1o, kh\u00f4ng ghi S\u1ed5 tay sai).",
         expected_answer: expectedStr,
         fallback: true
       };
@@ -2461,10 +2496,13 @@
       }
     }
 
-    const isCorrect = gradeRes.status === "CORRECT";
-    syncMasteryToCopies(s.sessionId, q.word, isCorrect, false);
-    if (gradeRes.status === "INCORRECT") {
-      logVocabMistakeToNotebook(q, answer, gradeRes.feedback);
+    const needsManual = gradeRes.status === "needs_manual_check" || gradeRes.needsManualCheck === true;
+    const isCorrect = !needsManual && gradeRes.status === "CORRECT";
+    if (!needsManual) {
+      syncMasteryToCopies(s.sessionId, q.word, isCorrect, false);
+      if (gradeRes.status === "INCORRECT") {
+        logVocabMistakeToNotebook(q, answer, gradeRes.feedback);
+      }
     }
 
     s.feedback = {
@@ -2917,12 +2955,9 @@
   async function fetchCompactAiEnrichment(wordEn, signal) {
     if (!wordEn) return null;
     try {
-      const prompt =
-        'Word:"' + wordEn + '". Return compact JSON ONLY (no IPA, no audio, top 3 senses, 2 short examples/sense):\n' +
-        '{"c":"A1-C2","sy":"syl·la·bles","co":["colloc1","colloc2"],"wf":["form1","form2"],"s":[{"p":"n/v/adj","v":"nghĩa VI","e":"short EN def","g":"[C]/+to V","x":[["EN ex","VI ex"]]}]}';
       return await callFastVocabAI({
-        system: "Compact Cambridge EN-VI lexicographer. Strict JSON only.",
-        user: prompt,
+        taskId: "vocab.enrich",
+        params: { wordEn: wordEn },
         temperature: 0,
         maxTokens: 600,
         timeoutMs: 12000,
@@ -3840,7 +3875,7 @@
     DictCache.load();
     document.addEventListener("keydown", guard(handleGlobalKeydown));
     window.addEventListener("storage", guard(function (e) {
-      if (e.key === VocabStorageService.key) {
+      if (e.key === (U()?.storageKey(VocabStorageService.key) || VocabStorageService.key)) {
         VocabStorageService.load();
         revealed.clear();
         render();
@@ -3944,13 +3979,19 @@
     gradeTier1Exact: gradeTier1Exact,
     gradeTier2Semantic: gradeTier2Semantic,
     getOtherDecksForWord: getOtherDecksForWord,
-    exportBackupData: function () { return VocabStorageService.exportData(); },
-    importBackupData: function (data, mode) {
+    exportBackupData: function () { initGlobalListeners();return VocabStorageService.exportData(); },
+    importBackupData: function (data, mode, hydrate) {
       if (!data || typeof data !== "object") return false;
       try {
+        if(hydrate){
+          const merged=mode==="replace"?normalize(data):mergeStates(VocabStorageService.data,data);
+          if(!VocabStorageService.persist(merged))return false;
+          VocabStorageService.data=merged;
+          return true;
+        }
         if (mode === "replace") {
           const clean = normalize(data);
-          VocabStorageService.persist(clean);
+          if(!VocabStorageService.persist(clean))return false;
           VocabStorageService.data = clean;
           VocabStorageService.setPendingSync(true);
           render();
@@ -3964,7 +4005,7 @@
       }
     },
     onUserAuthenticated: function () {
-      VocabStorageService.pullAndAutoMigrate();
+      return VocabStorageService.pullAndAutoMigrate();
     }
   };
 

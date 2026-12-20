@@ -8,7 +8,8 @@ const path = require("path");
 const apiHandler = require("../api/index.js");
 
 const PORT = Number(process.env.PORT) || 5000;
-const ROOT = path.resolve(__dirname, "..");
+const ROOT = path.resolve(__dirname, "..","dist");
+const assets=require("../dist/build.json");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -29,14 +30,13 @@ const server = http.createServer(async (req, res) => {
     return apiHandler(req, res);
   }
 
-  let rel = p === "/" ? "/index.html" : p;
-  const full = path.normalize(path.join(ROOT, rel));
-  if (!full.startsWith(ROOT)) { res.writeHead(403); return res.end("Forbidden"); }
-  if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-    const ext = path.extname(full).toLowerCase();
-    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
-    return fs.createReadStream(full).pipe(res);
+  const name=p.slice(1);
+  if(name==="build.json" || Object.hasOwn(assets,name)){
+    const ext=path.extname(name).toLowerCase();
+    res.writeHead(200,{"Content-Type":MIME[ext]||"application/octet-stream","Cache-Control":"no-cache"});
+    return fs.createReadStream(path.join(ROOT,name)).pipe(res);
   }
+  if(path.extname(name)){res.writeHead(404);return res.end("Not found");}
   const idx = path.join(ROOT, "index.html");
   if (fs.existsSync(idx)) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -46,6 +46,6 @@ const server = http.createServer(async (req, res) => {
   res.end("Not found");
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, "127.0.0.1", () => {
   console.log("AI Tutor running at http://localhost:" + PORT);
 });

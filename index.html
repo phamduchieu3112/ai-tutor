@@ -17,19 +17,16 @@
   <link rel="stylesheet" href="/style.css?v=20261124g">
   <link rel="stylesheet" href="/vocab.css?v=20261123m">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" defer></script>
-  <script src="/vendor/qrcode.min.js?v=20261123g" defer></script>
   <script src="/ai-providers-config.js?v=20261123b" defer></script>
-  <script src="/digitizer-engine.js?v=20261124g" defer></script>
+  <script defer src="/adaptive.js"></script>
+  <script defer src="/quiz-core.js"></script>
+  <script src="/features.js" defer></script>
   <script src="/app.js?v=20261124i" defer></script>
-  <script src="/converter.js?v=20261124g" defer></script>
-  <script src="/studio.js?v=20261124i" defer></script>
-  <script src="/lms.js?v=20261124m" defer></script>
-  <script src="/vocab.js?v=20261123a" defer></script>
   <script src="/cloud-share-pdf.js?v=20261124g" defer></script>
 </head>
 <body>
+  <div id="moduleStatus" role="status" hidden></div>
   <header class="topbar no-print" id="topbar">
     <div class="topbar-left">
       <button type="button" class="icon-btn hamburger-btn hidden" id="hamburgerBtn" aria-label="M&#x1edf; menu &#x111;i&#x1ec1;u h&#x1b0;&#x1edb;ng" aria-expanded="false">☰</button>
@@ -207,7 +204,7 @@
               <h2>Kho &#x111;&#x1ec1; c&#x1ee7;a b&#x1ea1;n</h2>
               <div class="deck-actions">
                 <button type="button" class="btn btn-outline btn-sm" id="dashGoConverterBtn">✨ AI Converter</button>
-                <button type="button" class="btn btn-primary btn-sm" id="importBtn">+ Nh&#x1ead;p &#x111;&#x1ec1; t&#x1eeb; Excel</button>
+                <button type="button" class="btn btn-primary btn-sm" id="importBtn">+ Nhập đề Excel, JSON, MD</button>
               </div>
             </div>
             <input type="search" class="search-input" id="deckSearch" placeholder="T&#xec;m ki&#x1ebf;m b&#x1ed9; &#x111;&#x1ec1;..." aria-label="T&#xec;m ki&#x1ebf;m b&#x1ed9; &#x111;&#x1ec1;">
@@ -449,7 +446,7 @@
       <h3 id="importTitle">Nh&#x1ead;p &#x111;&#x1ec1; t&#x1eeb; file Excel</h3>
       <div class="import-row">
         <button type="button" class="btn btn-outline" id="downloadTemplateBtn">T&#x1ea3;i file m&#x1eab;u (.xlsx)</button>
-        <input type="file" id="importFile" accept=".xlsx,.xls,.csv" aria-label="Ch&#x1ecd;n file Excel">
+        <input type="file" id="importFile" accept=".xlsx,.xls,.csv,.json,.md" aria-label="Ch&#x1ecd;n file Excel">
       </div>
       <div class="table-scroll">
         <table class="ref-table">
