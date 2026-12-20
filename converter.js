@@ -6,141 +6,27 @@
 
   /* Single reusable Master Prompt constant (V3.4 Strict Answer & Context Contract)
      Used identically for both LLM systemInstruction and Manual Fallback Modal. */
-  const CONVERTER_MASTER_PROMPT = [
-    "# ROLE",
-    "",
-    "You are a High-Precision Educational Content Digitizer & Subject-Matter Expert. Convert 100% of the input document into structured Markdown (`.md`) for automated frontend parsing and online auto-grading.",
-    "",
-    "# CORE RULES",
-    "",
-    "## 1. Accuracy & Completeness",
-    "",
-    "- Extract every question, instruction, table, and reading/cloze passage verbatim.",
-    "- Never summarize, truncate with `...`, or omit reading passages, cloze texts, or options.",
-    "- Follow multi-column order: left-to-right, top-to-bottom.",
-    "- Merge split questions and passages across page breaks.",
-    "- Remove OCR noise, watermarks, ads, page numbers, and repeating headers/footers without deleting real content.",
-    "- Fix only obvious OCR errors; preserve intentional grammar/spelling errors in Error Identification exercises.",
-    "- Mark illegible content as `[CHECK: uncertain_text]`.",
-    "",
-    "## 2. Instructions & Mandatory Shared Context (Passages / Cloze / Reading / Listening)",
-    "",
-    "- Every question group MUST start with `:::instruction` containing its exact verbatim instruction.",
-    "- If no explicit instruction exists, infer a concise `[Yêu cầu: ...]` (e.g., `[Yêu cầu: Chia động từ trong ngoặc]`, `[Yêu cầu: Sắp xếp từ thành câu hoàn chỉnh]`).",
-    "- **Continuous Numbering:** Within a single exam, ALWAYS number questions continuously (`Câu 1`, `Câu 2`, ..., `Câu N`) across all sections (do NOT reset to `Câu 1` at each Part/Section). Only reset to `Câu 1` when starting a new exam with `# ĐỀ SỐ X`.",
-    "- **MANDATORY PASSAGE ATTACHMENT:** Whenever ANY question refers to a Reading passage, Cloze fill-in-the-blank text (e.g. chỗ trống `(1)`, `(2)`, `(3)`), True/False reading comprehension, Literature excerpt, data table, or listening transcript, you MUST include the 100% verbatim passage inside a `:::context [id=\"CTX_1\" questions=\"1-5\"] ... :::` block BEFORE its first child question.",
-    "- **Word Bank / Boxed Cloze:** If a Cloze or fill-in-the-blank exercise provides a Word Bank / box of given words, include BOTH the complete Word Bank and the full passage inside the same `:::context` block.",
-    "- NEVER output orphan questions such as \"Điền từ thích hợp vào chỗ trống **(1)**\" or \"Lan's school has three buildings...\" without their full `:::context` passage above them.",
-    "- Assign unique context IDs (`CTX_1`, `CTX_2`, ...) with exact continuous question ranges (`questions=\"1-5\"`) AND tag EVERY child question header with `[context: CTX_1]`.",
-    "- Format Cloze blanks inside `:::context` clearly as `**(1) _____**`, `**(2) _____**`, etc.",
-    "",
-    "## 3. Multi-Subject Formatting & Answerable Question Types",
-    "",
-    "- Math/Science: use LaTeX (`$...$` inline, `$$...$$` block).",
-    "- Languages (English, etc.): preserve underlined text using `<u>text</u>` and bold using `**text**`.",
-    "- Preserve Furigana/Pinyin when present.",
-    "- Use Markdown tables and fenced code blocks (use `~~~~lang` for inner code blocks so the outer ` ```markdown ` fence never breaks).",
-    "- **Diagrams/Images:** If a question uses an embedded picture/icon (e.g., picture-to-word vocabulary in English), describe the visual clearly in plain text inside parentheses, e.g. `(hình ảnh: chiếc máy tính bỏ túi)` — NEVER leave raw `[IMAGE: ...]` tags that break student readability unless describing a standalone diagram.",
-    "",
-    "Supported types (`MCQ`, `TF_GROUP`, `SHORT_ANSWER`, `ORDERING`, `ESSAY`) — STRICT RULES:",
-    "",
-    "- **`MCQ` (Multiple Choice):** MUST have 2–5 options (`- **A.** ...`, `- **B.** ...`, `- **C.** ...`, `- **D.** ...`). NEVER tag a question as `MCQ` if it has no options!",
-    "- **True/False Statements (e.g., English Reading T/F):** Prefer converting each True/False statement into an individual `MCQ` with explicit options `- **A.** True (Đúng)` and `- **B.** False (Sai)` and `> **Đáp án:** A` or `B`. Only use `TF_GROUP` when grouping **at most 4** statements labeled strictly `- **a)**`, `- **b)**`, `- **c)**`, `- **d)**` (NEVER use `e)` or `f)` in `TF_GROUP`). NEVER output a bare True/False statement with zero options!",
-    "- **`SHORT_ANSWER`:** Use for fill-in-the-blank, verb conjugation (chia động từ), word form, sentence transformation, or Cloze without A/B/C/D options. Include clear prompt/instruction and exact concise answer.",
-    "- **`ORDERING`:** Use for sentence/word reordering (sắp xếp từ thành câu). Include all jumbled words and the exact complete reordered sentence as the answer.",
-    "- **`ESSAY`:** Use ONLY for open-ended paragraph/essay writing; still provide a model answer (`> **Đáp án:** ...`).",
-    "",
-    "## 4. Mandatory Answers & Explanations (100% Coverage)",
-    "",
-    "- **EVERY SINGLE QUESTION MUST HAVE AN ANSWER (`> **Đáp án:** ...`).** Leaving `> **Đáp án:**` empty is STRICTLY FORBIDDEN.",
-    "- **Strict `MCQ` Key Format:** For `MCQ`, write ONLY the option letter(s) immediately after `> **Đáp án:**` (e.g., `> **Đáp án:** B` or `> **Đáp án:** A, C`). NEVER prefix with words like `Chọn B` or `Đáp án là B`.",
-    "- If the source document contains an answer key or explanation, map it verbatim (normalized to the strict format above).",
-    "- If the source document does NOT contain an answer key (or is missing answers for some questions), you MUST **accurately solve the question yourself** and write the exact answer in `> **Đáp án:** ...`, followed by a concise 1–2 sentence Vietnamese explanation in `> **Giải thích:** ...`.",
-    "- Double-check every answer against the passage (`:::context`) and grammar/math rules so there are zero wrong keys.",
-    "- Split multi-exam files using `# ĐỀ SỐ X`; reset numbering to `Câu 1` only for a new exam.",
-    "- For notes without questions, use structured headings, bullets, and LaTeX; set `mode: \"STUDY_NOTE\"`.",
-    "- For empty, corrupt, or non-educational input, output only:",
-    "",
-    "`ERROR_INVALID_CONTENT: <concise reason>`",
-    "",
-    "## 5. Output Packaging, 1-to-1 Multi-File Separation & `.md` File Export",
-    "",
-    "- **STRICT 1-TO-1 MULTI-FILE SEPARATION RULE:** If the user uploads **N files**, treat EACH uploaded file as an **independent exam/document** and output **N separate, standalone results** — NEVER merge questions, passages, or answer keys from multiple uploaded files into a single document.",
-    "- **Per-File Numbering & Metadata:** Reset question numbering to `Câu 1` at the start of EACH file and compute its own exact `total_questions` inside its own YAML frontmatter (`--- title: ... ---`).",
-    "- **Downloadable `.md` File(s) First (If Supported):** If your environment supports creating or exporting downloadable files (e.g., Python/Code Interpreter file creation or Canvas/Artifact export), save EACH exam as its own separate downloadable `.md` file named after its extracted `title` (sanitized filename, e.g., `<Document_Title>.md` — N uploaded files = N separate `.md` files) AND also provide the raw Markdown code block(s) below.",
-    "- **Mandatory Raw ` ```markdown ` Code Block Wrapper:** ALWAYS wrap each standardized document inside its own fenced code block starting with ` ```markdown ` and ending with ` ``` ` (for N files, output N separate labeled ` ```markdown ` code blocks, each titled with its `<Document_Title>.md`; escape any inner code blocks with `~~~~` so the outer block never breaks). NEVER output un-fenced Markdown directly into the chat stream, because chat interfaces visually render un-fenced Markdown and strip raw symbols (`###`, `>`, `**`) when copied.",
-    "- No greeting, introduction, commentary, or conclusion.",
-    "- Do not repeat the title unnecessarily.",
-    "",
-    "## 6. OUTPUT TEMPLATE – STRICT PARSER CONTRACT",
-    "",
-    "Replace all placeholders with actual extracted content. Never output the placeholders themselves.",
-    "",
-    "---",
-    "title: \"<Document/Exam Title>\"",
-    "subject: \"<Subject>\"",
-    "mode: \"<EXAM | STUDY_NOTE>\"",
-    "total_questions: <Number of questions, 0 if STUDY_NOTE>",
-    "duration_minutes: <Estimated or stated duration>",
-    "---",
-    "",
-    "## <Section Name if applicable>",
-    "",
-    ":::instruction",
-    "**<Verbatim instruction for the question group>**",
-    ":::",
-    "",
-    ":::context [id=\"CTX_1\" questions=\"1-5\"]",
-    "<100% verbatim shared reading passage / cloze text with **(1) _____** blanks / data table / transcript>",
-    ":::",
-    "",
-    "### Câu 1 `[type: MCQ]` `[context: CTX_1]` `[level: Nhận biết|Thông hiểu|Vận dụng|Vận dụng cao]` `[tag: #Topic]`",
-    "",
-    "<Question stem>",
-    "",
-    "- **A.** <Option A>",
-    "- **B.** <Option B>",
-    "- **C.** <Option C>",
-    "- **D.** <Option D>",
-    "",
-    "> **Đáp án:** <REQUIRED: A / B / C / D>",
-    "> **Giải thích:** <Concise explanation>",
-    "",
-    "### Câu 2 `[type: TF_GROUP]` `[context: CTX_1]` `[level: Thông hiểu]` `[tag: #Topic]`",
-    "",
-    "<Main question stem>",
-    "",
-    "- **a)** <Statement a>",
-    "- **b)** <Statement b>",
-    "- **c)** <Statement c>",
-    "- **d)** <Statement d>",
-    "",
-    "> **Đáp án:** <REQUIRED: a: Đ | b: S | c: Đ | d: S>",
-    "> **Giải thích:** <Concise explanation>",
-    "",
-    "### Câu 3 `[type: SHORT_ANSWER]` `[level: Vận dụng]` `[tag: #Topic]`",
-    "",
-    "<Short answer / verb conjugation / sentence transformation prompt>",
-    "",
-    "> **Đáp án:** <REQUIRED: Exact concise answer>",
-    "> **Giải thích:** <Concise explanation>",
-    "",
-    "### Câu 4 `[type: ORDERING]` `[level: Vận dụng]` `[tag: #Topic]`",
-    "",
-    "<Ordering prompt and jumbled items>",
-    "",
-    "> **Đáp án:** <REQUIRED: Exact complete reordered sentence/order>",
-    "> **Giải thích:** <Concise explanation>",
-    "",
-    "### Câu 5 `[type: ESSAY]` `[level: Vận dụng cao]` `[tag: #Topic]`",
-    "",
-    "<Essay prompt>",
-    "",
-    "> **Đáp án:** <REQUIRED: Model answer / key points>"
-  ].join("\n");
+  const CONVERTER_MASTER_PROMPT = (typeof window !== "undefined" && window.AIDigitizer && window.AIDigitizer.MASTER_SYSTEM_PROMPT) || "";
 
-  if (typeof window !== "undefined" && window.AIDigitizer) {
-    window.AIDigitizer.MASTER_SYSTEM_PROMPT = CONVERTER_MASTER_PROMPT;
+  const _runtimePromptCache = Object.create(null);
+  async function fetchRuntimePrompt(taskId, signal) {
+    if (_runtimePromptCache[taskId]) return _runtimePromptCache[taskId];
+    const res = await fetch("/api/ai/runtime-prompts?task=" + encodeURIComponent(taskId), { method: "GET", cache: "no-store", signal: signal });
+    if (!res.ok) throw new Error("RUNTIME_PROMPT_UNAVAILABLE:" + taskId + ":" + res.status);
+    const data = await res.json();
+    if (!data || !data.ok || typeof data.template !== "string" || !data.template) throw new Error("RUNTIME_PROMPT_INVALID:" + taskId);
+    _runtimePromptCache[taskId] = data.template;
+    return data.template;
+  }
+  function renderTpl(tpl, vars) {
+    return String(tpl || "").replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (m, k) {
+      return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k] == null ? "" : vars[k]) : m;
+    });
+  }
+  function formatOcrPromptFromConfig(cfg, subject, keepPrefix) {
+    const g = (cfg && cfg.guides && (cfg.guides[subject] || cfg.guides.auto)) || "";
+    const pref = keepPrefix ? cfg.prefixKeep : cfg.prefixDrop;
+    return cfg.header + g + "\n1. " + pref + "\n" + cfg.rule2 + "\n" + cfg.rule3 + "\n" + cfg.rule4;
   }
 
   const SAMPLE_ROWS = [
@@ -168,7 +54,7 @@
     streamingTail: "",
     chunkStates: [],        // [{ index, label, status: 'pending'|'streaming'|'done'|'error', error, chunk, markdown, isVision, b64List }]
     userAnswers: {},        // q.id -> { mcq: idx, tf: {a:'T'|'F',...}, short: '', essay: '', showGuide: false }
-    explainCache: {},       // hash -> explanation string (persisted in localStorage)
+
     explainingId: "",
     ttftMs: 0,
     filter: "all",          // all | unverified | suspect | missing
@@ -215,18 +101,20 @@
     adminSysEncReady: false
   };
 
-  const EXPLAIN_CACHE_KEY = "uet_master_ai_explain_cache_v1";
-  function D() { return (typeof window !== "undefined" && window.AIDigitizer) ? window.AIDigitizer : null; }
-  function loadExplainCache() {
-    try {
-      const raw = localStorage.getItem(EXPLAIN_CACHE_KEY);
-      if (raw) cState.explainCache = JSON.parse(raw) || {};
-    } catch (e) { cState.explainCache = {}; }
+  // Keep answers in this signed-in tab. Never persist raw prompts or images as cache keys.
+  const explanations=new Map();
+  const CACHE_TTL=24*60*60*1000;
+  function cachedExplanation(key) {
+    const entry=explanations.get(key);
+    if(!entry || entry.until<=Date.now()){ explanations.delete(key); return ""; }
+    return entry.value;
   }
-  function saveExplainCache() {
-    try { localStorage.setItem(EXPLAIN_CACHE_KEY, JSON.stringify(cState.explainCache)); } catch (e) { /* */ }
+  function rememberExplanation(key,value) {
+    if (key.length+value.length>32000)return;
+    if (explanations.size>=64) explanations.delete(explanations.keys().next().value);
+    explanations.set(key,{value,until:Date.now()+CACHE_TTL});
   }
-  loadExplainCache();
+
 
   const API_POOL_KEY = "uet_master_api_pool";
   const PERSONAL_KEYS_V2 = "uet_master_personal_keys_v2";
@@ -303,6 +191,7 @@
     return s.slice(0, 6) + "\u2022\u2022\u2022\u2022\u2022\u2022" + s.slice(-4);
   }
 
+  function D() { return window.AIDigitizer || null; }
   function U() { return window.UET; }
 
   function getUserIdToken() {
@@ -1717,17 +1606,53 @@
     return candidates;
   }
 
-  function convertGeminiPayloadToOpenAI(rawModel, payload) {
+  async function resolvePayloadForDirectBYOK(payload, signal) {
+    if (!payload || !payload.promptTask) return payload;
+    const clone = Object.assign({}, payload);
+    const taskId = payload.promptTask.taskId;
+    const params = payload.promptTask.params || {};
+    const tpl = await fetchRuntimePrompt(taskId, signal);
+    let sysText = "";
+    let userText = "";
+    if (tpl.charAt(0) === "{") {
+      const cfg = JSON.parse(tpl);
+      if (taskId === "converter.ocr_fallback") {
+        sysText = formatOcrPromptFromConfig(cfg, params.subject, params.keepPrefix);
+        if (params.mode === "unstructured") userText = (cfg.unstructuredUserPrefix || "") + String(params.text || "");
+        else if (params.mode === "vision_retry") userText = (params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (cfg.visionRetrySuffix || "");
+        else if (params.mode === "vision_pipeline") userText = (params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (params.subject && params.subject !== "auto" ? ("[SUBJECT=" + params.subject + "] ") : "") + (cfg.visionPipelineSuffix || "");
+      }
+    } else if (taskId === "converter.chunk_user") {
+      userText = renderTpl(tpl, params);
+    } else {
+      sysText = tpl;
+    }
+    if (sysText) clone.systemInstruction = { parts: [{ text: sysText }] };
+    if (userText) {
+      const origContents = Array.isArray(payload.contents) ? payload.contents : [];
+      if (origContents.length > 0 && Array.isArray(origContents[0].parts)) {
+        const rest = origContents[0].parts.filter(function (pt) { return pt && !pt.isPromptPlaceholder; });
+        clone.contents = [{ role: origContents[0].role || "user", parts: [{ text: userText }].concat(rest) }].concat(origContents.slice(1));
+      } else {
+        clone.contents = [{ role: "user", parts: [{ text: userText }] }];
+      }
+    }
+    delete clone.promptTask;
+    return clone;
+  }
+
+  function convertGeminiPayloadToOpenAI(rawModel, payload, schemaHintCfg) {
     const sysText = (payload && payload.systemInstruction && payload.systemInstruction.parts && payload.systemInstruction.parts[0] && payload.systemInstruction.parts[0].text) || "";
     const schema = payload && payload.generationConfig && payload.generationConfig.responseSchema;
-    let schemaHint = "\nIMPORTANT: Return ONLY valid JSON matching the requested schema (no markdown code blocks, no extra prose).";
-    if (schema && schema.properties) {
-      if (schema.properties.questions) {
-        schemaHint += '\nRequired JSON format: {"questions":[{"question":"...","type":"Multiple Choice","options":["A","B","C","D"],"correct":[1],"explanation":"...","confidence":"high"}]} (Note: correct is 1-based index array e.g. [1] for A).';
-      } else if (schema.properties.solutions) {
-        schemaHint += '\nRequired JSON format: {"solutions":[{"index":0,"correct":[1],"explanation":"...","confidence":"high"}]} (Note: correct is 1-based index array).';
-      } else if (schema.properties.checks) {
-        schemaHint += '\nRequired JSON format: {"checks":[{"index":0,"independentCorrect":[1],"confidence":"high","note":"..."}]} (Note: independentCorrect is 1-based index array).';
+    let schemaHint = "";
+    if (schema && schema.properties && schemaHintCfg && schemaHintCfg.base) {
+      schemaHint = schemaHintCfg.base;
+      if (schema.properties.questions && schemaHintCfg.questions) {
+        schemaHint += schemaHintCfg.questions;
+      } else if (schema.properties.solutions && schemaHintCfg.solutions) {
+        schemaHint += schemaHintCfg.solutions;
+      } else if (schema.properties.checks && schemaHintCfg.checks) {
+        schemaHint += schemaHintCfg.checks;
       }
     }
 
@@ -1805,7 +1730,7 @@
     return raw || "Kh\u00f4ng x\u00e1c \u0111\u1ecbnh";
   }
 
-  async function callSystemProxy(model, payload, signal) {
+  async function callSystemProxy(model, payload, signal, request) {
     const idToken = getUserIdToken();
     if (!idToken) {
       throw new Error("Vui l\u00f2ng \u0111\u0103ng nh\u1eadp Google \u0111\u1ec3 s\u1eed d\u1ee5ng System AI mi\u1ec5n ph\u00ed ho\u1eb7c nh\u1eadp API Key c\u00e1 nh\u00e2n trong m\u1ee5c C\u00e0i \u0111\u1eb7t API.");
@@ -1815,6 +1740,7 @@
       contents: payload && payload.contents,
       systemInstruction: payload && payload.systemInstruction,
       generationConfig: payload && payload.generationConfig,
+      promptTask: payload && payload.promptTask,
       stream: false
     };
     const bodyStr = JSON.stringify(reqBodyObj);
@@ -1822,33 +1748,8 @@
       throw new Error("K\u00edch th\u01b0\u1edbc \u1ea3nh / d\u1eef li\u1ec7u qu\u00e1 l\u1edbn (> 3.6MB m\u1ed7i l\u01b0\u1ee3t). H\u00e3y gi\u1ea3m b\u1edbt s\u1ed1 t\u1ec7p \u0111\u1ed3ng th\u1eddi ho\u1eb7c ch\u1ecdn \u1ea3nh nh\u1eb9 h\u01a1n.");
     }
 
-    const TIMEOUT_MS = 90000;
-    const reqCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    let timedOut = false;
-    const timer = reqCtrl ? setTimeout(function () { timedOut = true; reqCtrl.abort(); }, TIMEOUT_MS) : null;
-    const onParentAbort = function () { if (reqCtrl) reqCtrl.abort(); };
-    if (signal && typeof signal.addEventListener === "function") signal.addEventListener("abort", onParentAbort, { once: true });
-
-    let res;
-    try {
-      res = await fetch("/api/ai/proxy", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": "Bearer " + idToken
-        },
-        body: bodyStr,
-        signal: reqCtrl ? reqCtrl.signal : signal
-      });
-    } catch (fetchErr) {
-      if (timer) clearTimeout(timer);
-      if (signal && typeof signal.removeEventListener === "function") signal.removeEventListener("abort", onParentAbort);
-      if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
-      if (timedOut) throw new Error("Y\u00eau c\u1ea7u t\u1edbi AI Proxy qu\u00e1 th\u1eddi gian ch\u1edd (90s).");
-      throw new Error(fetchErr.message || "L\u1ed7i k\u1ebft n\u1ed1i t\u1edbi m\u00e1y ch\u1ee7 AI Proxy.");
-    }
-    if (timer) clearTimeout(timer);
-    if (signal && typeof signal.removeEventListener === "function") signal.removeEventListener("abort", onParentAbort);
+    const res=await request("/api/ai/proxy",{method:"POST",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+idToken},body:bodyStr});
 
     if (!res.ok) {
       const errBody = await res.json().catch(function () { return {}; });
@@ -1876,13 +1777,16 @@
     return parseJsonResponseText(txt);
   }
 
-  async function callGemini(apiKey, model, payload, signal) {
+  function callGemini(apiKey,model,payload,parent){
+    return AITransport.run(parent,(signal,request)=>generate(apiKey,model,payload,signal,request));
+  }
+  async function generate(apiKey, model, payload, signal, request) {
     // STRICT PRIORITY:
     // 1. Personal keys saved in browser -> direct calls to providers; NEVER silently fall back to System Pool on 401/429.
     // 2. Zero personal keys -> System Default Pool via /api/ai/proxy (requires Google Sign-In ID token).
     const personalItems = parseKeyPoolItems(apiKey, model);
     if (personalItems.length === 0) {
-      return await callSystemProxy(model, payload, signal);
+      return await callSystemProxy(model, payload, signal, request);
     }
 
     const plan = buildExecutionPlan(apiKey, model, payload);
@@ -1890,7 +1794,6 @@
       throw new Error("Kh\u00f4ng t\u00ecm th\u1ea5y Model AI t\u01b0\u01a1ng th\u00edch trong danh s\u00e1ch Key c\u00e1 nh\u00e2n c\u1ee7a b\u1ea1n. N\u1ebfu \u0111\u1ecdc \u1ea3nh/PDF scan, h\u00e3y th\u00eam Key Gemini, Groq, OpenAI ho\u1eb7c OpenRouter.");
     }
     const providerMap = getProviderMap();
-    const TIMEOUT_MS = 90000;
     let lastErrorMsg = "";
     let lastStatus = 0;
 
@@ -1911,38 +1814,15 @@
           headers["X-Title"] = "AI Tutor";
         }
       }
-      const reqBodyObj = isGemini ? payload : convertGeminiPayloadToOpenAI(cand.rawModel, payload);
+      const effectivePayload = await resolvePayloadForDirectBYOK(payload, signal);
+      let schemaHintCfg = null;
+      if (!isGemini && effectivePayload && effectivePayload.generationConfig && effectivePayload.generationConfig.responseSchema) {
+        try { schemaHintCfg = JSON.parse(await fetchRuntimePrompt("converter.schema_hint", signal)); } catch (e) { schemaHintCfg = null; }
+      }
+      const reqBodyObj = isGemini ? effectivePayload : convertGeminiPayloadToOpenAI(cand.rawModel, effectivePayload, schemaHintCfg);
 
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
-        const reqCtrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-        let timedOut = false;
-        const timer = reqCtrl ? setTimeout(function () { timedOut = true; reqCtrl.abort(); }, TIMEOUT_MS) : null;
-        const onParentAbort = function () { if (reqCtrl) reqCtrl.abort(); };
-        if (signal && typeof signal.addEventListener === "function") signal.addEventListener("abort", onParentAbort, { once: true });
-        let res;
-        try {
-          res = await fetch(url, {
-            method: "POST",
-            headers: headers,
-            body: JSON.stringify(reqBodyObj),
-            signal: reqCtrl ? reqCtrl.signal : signal
-          });
-        } catch (fetchErr) {
-          if (timer) clearTimeout(timer);
-          if (signal && typeof signal.removeEventListener === "function") signal.removeEventListener("abort", onParentAbort);
-          if (signal && signal.aborted) throw new DOMException("Aborted", "AbortError");
-          if (timedOut) {
-            if (attempt < 1) continue;
-            lastErrorMsg = "Y\u00eau c\u1ea7u t\u1edbi AI qu\u00e1 th\u1eddi gian ch\u1edd (Timeout 90s). Vui l\u00f2ng th\u1eed l\u1ea1i.";
-            break;
-          }
-          lastErrorMsg = fetchErr.message || "Network error";
-          break;
-        }
-        if (timer) clearTimeout(timer);
-        if (signal && typeof signal.removeEventListener === "function") signal.removeEventListener("abort", onParentAbort);
-
+      {
+        const res=await request(url,{method:"POST",headers,body:JSON.stringify(reqBodyObj)});
         if (res.ok) {
           const data = await res.json();
           const txt = isGemini
@@ -1961,16 +1841,7 @@
         lastStatus = res.status;
         lastErrorMsg = errMsg;
 
-        // Rotate across the user's OWN personal keys on quota/auth/model errors (NEVER to System Pool)
-        if (isQuotaOrRateLimitError(res.status, errMsg) || res.status === 400 || res.status === 401 || res.status === 403 || res.status === 404 || res.status === 503) {
-          break;
-        }
-
-        if (res.status >= 500 && attempt < 1) {
-          await new Promise(function (r) { setTimeout(r, 1200); });
-          continue;
-        }
-        break;
+        if (![401,403,404,429,502,503,504].includes(res.status)) break;
       }
     }
     const statusHint = (lastStatus === 401 || lastStatus === 403)
@@ -1980,49 +1851,13 @@
   }
 
   /* ======================== STREAMING MARKDOWN DIGITIZER CALLER ======================== */
-  async function readSseTextStream(res, providerHint, onDelta, signal) {
-    if (!res.body || typeof res.body.getReader !== "function") {
-      const fallbackText = await res.text().catch(function () { return ""; });
-      if (fallbackText && onDelta) onDelta(fallbackText);
-      return fallbackText;
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let sseBuf = "";
-    let fullText = "";
-    try {
-      while (true) {
-        if (signal && signal.aborted) {
-          try { await reader.cancel(); } catch (e) { /* */ }
-          throw new DOMException("Aborted", "AbortError");
-        }
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        sseBuf += decoder.decode(chunk.value, { stream: true });
-        const lines = sseBuf.split(/\r?\n/);
-        sseBuf = lines.pop() || "";
-        for (let i = 0; i < lines.length; i++) {
-          const delta = D() ? D().extractDeltaFromSseLine(lines[i], providerHint) : "";
-          if (delta) {
-            fullText += delta;
-            if (onDelta) onDelta(delta);
-          }
-        }
-      }
-      if (sseBuf.trim()) {
-        const lastDelta = D() ? D().extractDeltaFromSseLine(sseBuf, providerHint) : "";
-        if (lastDelta) {
-          fullText += lastDelta;
-          if (onDelta) onDelta(lastDelta);
-        }
-      }
-    } finally {
-      try { reader.releaseLock(); } catch (e) { /* */ }
-    }
-    return fullText;
+  function readSseTextStream(res,hint,onDelta,signal){
+    return AITransport.stream(res,hint,D().extractDeltaFromSseLine,onDelta,signal);
   }
-
-  async function streamMarkdownAI(apiKey, model, payload, signal, onDelta) {
+  function streamMarkdownAI(apiKey,model,payload,parent,onDelta){
+    return AITransport.run(parent,(signal,request)=>streamRequest(apiKey,model,payload,signal,onDelta,request));
+  }
+  async function streamRequest(apiKey,model,payload,signal,onDelta,request){
     const startTs = Date.now();
     let firstTokenRecorded = false;
     const wrappedOnDelta = function (delta) {
@@ -2044,9 +1879,10 @@
         contents: payload.contents,
         systemInstruction: payload.systemInstruction,
         generationConfig: Object.assign({ temperature: 0.1, maxOutputTokens: 8192 }, payload.generationConfig || {}),
+        promptTask: payload.promptTask,
         stream: true
       };
-      const res = await fetch("/api/ai/proxy", {
+      const res = await request("/api/ai/proxy", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": "Bearer " + idToken },
         body: JSON.stringify(reqBodyObj),
@@ -2064,7 +1900,8 @@
       }
       const data = await res.json();
       const txt = (data && data.text) || "";
-      if (txt) wrappedOnDelta(txt);
+      if (!txt.trim()) throw Error("AI không trả về nội dung.");
+      wrappedOnDelta(txt);
       return txt;
     }
 
@@ -2092,24 +1929,25 @@
           headers["X-Title"] = "AI Tutor";
         }
       }
+      const effectivePayload = await resolvePayloadForDirectBYOK(payload, signal);
       let reqBodyObj;
       if (isGemini) {
         reqBodyObj = {
-          systemInstruction: payload.systemInstruction,
-          contents: payload.contents,
-          generationConfig: Object.assign({ temperature: 0.1, maxOutputTokens: 8192 }, payload.generationConfig || {})
+          systemInstruction: effectivePayload.systemInstruction,
+          contents: effectivePayload.contents,
+          generationConfig: Object.assign({ temperature: 0.1, maxOutputTokens: 8192 }, effectivePayload.generationConfig || {})
         };
       } else {
-        reqBodyObj = convertGeminiPayloadToOpenAI(cand.rawModel, payload);
+        reqBodyObj = convertGeminiPayloadToOpenAI(cand.rawModel, effectivePayload, null);
         delete reqBodyObj.response_format;
         // Strip JSON-only schema hint injected by convertGeminiPayloadToOpenAI when streaming Markdown
         if (reqBodyObj.messages && reqBodyObj.messages[0] && reqBodyObj.messages[0].role === "system") {
-          reqBodyObj.messages[0].content = (payload.systemInstruction && payload.systemInstruction.parts && payload.systemInstruction.parts[0] && payload.systemInstruction.parts[0].text) || "";
+          reqBodyObj.messages[0].content = (effectivePayload.systemInstruction && effectivePayload.systemInstruction.parts && effectivePayload.systemInstruction.parts[0] && effectivePayload.systemInstruction.parts[0].text) || "";
         }
         reqBodyObj.stream = true;
       }
       try {
-        const res = await fetch(url, {
+        const res = await request(url, {
           method: "POST",
           headers: headers,
           body: JSON.stringify(reqBodyObj),
@@ -2120,8 +1958,9 @@
         }
         const errBody = await res.json().catch(function () { return {}; });
         lastErrorMsg = (errBody && errBody.error && errBody.error.message) || ("HTTP " + res.status);
+        if (![401,403,404,429,502,503,504].includes(res.status)) break;
       } catch (e) {
-        if (e && e.name === "AbortError") throw e;
+        if (firstTokenRecorded || signal.aborted || e?.name==="AbortError") throw e;
         lastErrorMsg = (e && e.message) || "Network error";
       }
     }
@@ -2142,6 +1981,12 @@
     return cleaned || String(fallback || "AI_Tutor_Exam");
   }
 
+  function completeMarkdown(src){
+    if(/^---[\s\S]*?mode\s*:\s*["']?STUDY_NOTE/i.test(src))return true;
+    if(!/^###\s*(?:Câu|Question|Bài)\s*\d+/mi.test(src))return false;
+    const doc=D().createIncrementalParser().parseFull(src);
+    return doc.questions.length>0 && validateList(doc.questions).valid===doc.questions.length;
+  }
   function splitMultiExamMarkdown(rawText) {
     const src = String(rawText || "").replace(/\r\n/g, "\n").trim();
     if (!src) return [];
@@ -2290,7 +2135,7 @@
 
     examOrder.forEach(function (eid, eIdx) {
       const grp = chunksByExam[eid];
-      const examMd = grp.chunks.map(function (st) { return st.markdown || ""; }).filter(Boolean).join("\n\n");
+      const examMd = grp.chunks.filter(st=>st.status!=="error").map(function (st) { return st.markdown || ""; }).filter(Boolean).join("\n\n");
       if (examMd) combinedAllMd.push(examMd);
       const parser = D().createIncrementalParser();
       const parsedDoc = isComplete ? parser.parseFull(examMd) : parser.append(examMd);
@@ -2312,10 +2157,15 @@
         ctxMap[cid] = nsId;
       });
 
+      const occurrences=new Map();
       const examQs = (parsedDoc.questions || []).map(function (q, qIdx) {
+        const identity=JSON.stringify([q.number,q.text,q.options,q.contextId]);
+        const count=occurrences.get(identity)||0;
+        occurrences.set(identity,count+1);
+        q.sourceKey=identity+"#"+count;
         const cacheKey = makeExplainCacheKey(q);
-        if (!q.explanation && cState.explainCache[cacheKey]) {
-          q.explanation = cState.explainCache[cacheKey];
+        if (!q.explanation && cachedExplanation(cacheKey)) {
+          q.explanation = cachedExplanation(cacheKey);
         }
         q.examId = eid;
         q.examTitle = resolvedTitle;
@@ -2382,27 +2232,31 @@
   }
 
   function makeExplainCacheKey(q) {
-    const raw = String((q && q.text) || "").trim().slice(0, 140) + "|" + ((q && q.options) || []).filter(Boolean).join("|").slice(0, 120);
-    let hash = 0;
-    for (let i = 0; i < raw.length; i++) {
-      hash = ((hash << 5) - hash + raw.charCodeAt(i)) | 0;
-    }
-    return "exp_" + Math.abs(hash).toString(36);
+    const {explanation,id,sourceId,examId,examLocalIndex,number,sourceKey,examTitle,sourceFilename,verified,manual,...question}=q;
+    return JSON.stringify([2,U()?.state?.user?.email || "guest",getApiModel(),cState.activeFallbackModel,
+      cState.subject,cState.docMeta?.mode,question,cState.contexts?.[q.contextId]]);
+  }
+
+  function displayStreamProgress(task){
+    const label=document.querySelector(".conv-progress-row span:first-child");
+    if(label)label.textContent=(task.label || "Đang nhận dữ liệu")+" · "+task.markdown.length+" ký tự";
   }
 
   async function explainSingleQuestionOnDemand(idx) {
     const q = cState.questions[idx];
     if (!q) return;
     const cacheKey = makeExplainCacheKey(q);
-    if (cState.explainCache[cacheKey]) {
-      q.explanation = cState.explainCache[cacheKey];
+    if (cachedExplanation(cacheKey)) {
+      q.explanation = cachedExplanation(cacheKey);
       renderConverter();
       U().showToast("\u0110\u00e3 t\u1ea3i l\u1eddi gi\u1ea3i t\u1eeb b\u1ed9 nh\u1edb \u0111\u1ec7m (0 token).", "info");
       return;
     }
     const apiKey = requireApiKey();
     if (!apiKey) return;
-    cState.explainingId = q.id;
+    if(cState.explainingId!=="")return;
+    cState.explainingId = idx;
+    const controller=cState.explainController=new AbortController(),original=q.explanation;
     renderConverter();
     try {
       const ctxObj = q.contextId && cState.contexts[q.contextId] ? cState.contexts[q.contextId] : null;
@@ -2420,28 +2274,29 @@
       let streamedExp = "";
       let lastPaint = 0;
       await streamMarkdownAI(apiKey, getApiModel(), {
-        systemInstruction: { parts: [{ text: "B\u1ea1n l\u00e0 gia s\u01b0 AI xu\u1ea5t s\u1eafc. Gi\u1ea3i th\u00edch r\u00f5 r\u00e0ng v\u00ec sao \u0111\u00e1p \u00e1n \u0111\u00fang (n\u00eau \u0111\u00e1p \u00e1n \u0111\u00fang \u1edf d\u00f2ng \u0111\u1ea7u), kh\u00f4ng ch\u00e0o h\u1ecfi d\u00e0i d\u00f2ng." }] },
+        promptTask: { taskId: "converter.explain", params: {} },
         contents: [{ role: "user", parts: [{ text: userPrompt }] }],
         generationConfig: { temperature: 0.15, maxOutputTokens: 1200 }
-      }, undefined, function (delta) {
+      }, controller.signal, function (delta) {
         streamedExp += delta;
-        q.explanation = streamedExp.trim();
+        if(cState.questions[idx]!==q)return;
         const now = Date.now();
         if (now - lastPaint > 120) {
           lastPaint = now;
           renderConverter();
         }
       });
+      if (q.explanation!==original||makeExplainCacheKey(q)!==cacheKey || cState.questions[idx]!==q)return;
       q.explanation = streamedExp.trim();
       if (q.explanation) {
-        cState.explainCache[cacheKey] = q.explanation;
-        saveExplainCache();
+        rememberExplanation(cacheKey,q.explanation);
       }
       U().showToast("\u0110\u00e3 t\u1ea1o & l\u01b0u cache l\u1eddi gi\u1ea3i chi ti\u1ebft!", "success");
     } catch (err) {
       U().showToast("L\u1ed7i AI Gi\u1ea3i th\u00edch: " + formatFriendlyGeminiError(err && err.message), "error");
     } finally {
       cState.explainingId = "";
+      cState.explainController=null;
       renderConverter();
     }
   }
@@ -2459,28 +2314,38 @@
     st.markdown = "";
     renderConverter();
     try {
-      const masterSys = D() ? D().MASTER_SYSTEM_PROMPT : ocrPrompt(cState.subject, cState.keepPrefix);
+      const masterSys = D() ? D().MASTER_SYSTEM_PROMPT : "";
       const userParts = st.isVision
-        ? [{ text: (cState.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + "S\u1ed1 h\u00f3a 100% n\u1ed9i dung t\u1eeb \u1ea3nh sau sang Markdown chu\u1ea9n c\u1ea5u tr\u00fac:" }].concat(
+        ? [{ isPromptPlaceholder: true, text: "" }].concat(
             (st.b64List || []).map(function (b64) { return { inlineData: { mimeType: b64.mimeType, data: b64.data } }; })
           )
-        : [{ text: D().buildChunkUserPrompt(st.chunk, { autoSolve: cState.autoSolve, subject: cState.subject }) }];
+        : [{ isPromptPlaceholder: true, text: "" }];
+      const promptTask = st.isVision
+        ? { taskId: "converter.ocr_fallback", params: { mode: "vision_retry", autoSolve: cState.autoSolve, subject: cState.subject, keepPrefix: cState.keepPrefix } }
+        : { taskId: "converter.chunk_user", params: D().buildChunkUserPromptParams(st.chunk, { autoSolve: cState.autoSolve, subject: cState.subject }) };
       let lastRender = 0;
       await streamMarkdownAI(apiKey, getApiModel(), {
-        systemInstruction: { parts: [{ text: masterSys }] },
+        systemInstruction: masterSys ? { parts: [{ text: masterSys }] } : undefined,
+        promptTask: promptTask,
         contents: [{ role: "user", parts: userParts }],
         generationConfig: { temperature: 0.05, maxOutputTokens: 8192 }
       }, signal, function (delta) {
+        if(signal?.aborted)return;
         st.markdown += delta;
         const now = Date.now();
         if (now - lastRender > 150) {
           lastRender = now;
-          mergeChunkDocsToState([], false);
-          renderConverter();
+          displayStreamProgress(st);
         }
       });
       st.status = "done";
-      mergeChunkDocsToState([], true);
+      const edited=cState.questions.filter(q=>q.verified||q.manual);
+      const ids=new Set(cState.chunkStates.map(x=>x.examId));
+      mergeChunkDocsToState(cState.questions.filter(q=>!ids.has(q.examId)),true);
+      for(const q of edited){
+        const i=cState.questions.findIndex(x=>x.examId===q.examId && x.sourceKey && x.sourceKey===q.sourceKey);
+        if(i>=0)cState.questions[i]={...q,examLocalIndex:i+1};
+      }
       U().showToast("\u0110\u00e3 th\u1eed l\u1ea1i th\u00e0nh c\u00f4ng " + st.label + "!", "success");
     } catch (err) {
       st.status = "error";
@@ -2494,18 +2359,11 @@
 
   function ocrPrompt(subject, keepPrefix) {
     if (D() && D().MASTER_SYSTEM_PROMPT) return D().MASTER_SYSTEM_PROMPT;
-    const guides = {
-      math: "CHUY\u00caN TO\u00c1N/L\u00dd/H\u00d3A: B\u1ecdc m\u1ecdi c\u00f4ng th\u1ee9c trong LaTeX $...$ ho\u1eb7c $$...$$ (\\frac, \\sqrt[n]{}, x^{}, u_{}, \\int, \\lim, \\begin{cases}, \\vec, \\widehat, \\mathbb{R}). Kh\u00f4ng r\u00fat g\u1ecdn hay bi\u1ebfn ph\u00e2n s\u1ed1 th\u00e0nh x+1/x-2.",
-      english: "CHUY\u00caN TI\u1ebeNG ANH: B\u1eaft bu\u1ed9c b\u1ecdc k\u00fd t\u1ef1/c\u1ee5m t\u1eeb b\u1ecb G\u1ea0CH CH\u00c2N b\u1eb1ng <u>...</u> (vd: biom<u>a</u>ss), in \u0111\u1eadm <b>...</b>, in nghi\u00eang <i>...</i>, gi\u1eef nguy\u00ean d\u1ea5u tr\u1ecdng \u00e2m (ˈ, ˌ), IPA v\u00e0 ch\u1ed7 tr\u1ed1ng ________.",
-      theory: "M\u00d4N L\u00dd THUY\u1ebeT: Gi\u1eef ch\u00ednh x\u00e1c t\u1eebng t\u1eeb, b\u1ecdc <b>/<i>/<u> n\u1ebfu c\u00f3 nh\u1ea5n m\u1ea1nh, LaTeX $...$ n\u1ebfu c\u00f3 c\u00f4ng th\u1ee9c.",
-      auto: "T\u1ef0 \u0110\u1ed8NG: C\u00f4ng th\u1ee9c To\u00e1n/L\u00fd/H\u00f3a b\u1ecdc LaTeX $...$ (\\frac, \\sqrt, ^{}, _{}, \\int, \\lim, \\mathbb{R}). Ti\u1ebfng Anh/Ng\u00f4n ng\u1eef b\u1ecdc ph\u1ea7n g\u1ea1ch ch\u00e2n b\u1eb1ng <u>...</u>, in \u0111\u1eadm <b>, in nghi\u00eang <i>, gi\u1eef tr\u1ecdng \u00e2m (ˈ, ˌ) v\u00e0 ch\u1ed7 tr\u1ed1ng ________."
-    };
-    const pref = keepPrefix ? "Gi\u1eef s\u1ed1 c\u00e2u \u1edf \u0111\u1ea7u question, b\u1ecf nh\u00e3n A./B./C./D. \u1edf \u0111\u1ea7u c\u00e1c ph\u01b0\u01a1ng \u00e1n." : "B\u1ecf ti\u1ec1n t\u1ed1 C\u00e2u 1., Question 1:, A., B., C., D. \u1edf \u0111\u1ea7u c\u00e2u h\u1ecfi v\u00e0 ph\u01b0\u01a1ng \u00e1n.";
-    return "B\u1ea1n l\u00e0 chuy\u00ean gia s\u1ed1 h\u00f3a \u0111\u1ec1 thi chu\u1ea9n x\u00e1c 100%. " + (guides[subject] || guides.auto) + "\n" +
-      "1. " + pref + "\n" +
-      "2. S\u1eeda l\u1ed7i \u0111\u1ecbnh d\u1ea1ng l\u1ed9n x\u1ed9n / v\u1ee1 d\u00f2ng nh\u01b0ng gi\u1eef nguy\u00ean n\u1ed9i dung h\u1ecdc thu\u1eadt.\n" +
-      "3. N\u1ebfu t\u00e0i li\u1ec7u c\u00f3 \u0111\u00e1nh d\u1ea5u \u0111\u00e1p \u00e1n \u0111\u00fang (khoanh, t\u00f4 m\u00e0u, g\u1ea1ch ch\u00e2n c\u1ea3 \u0111\u00e1p \u00e1n, in \u0111\u1eadm), tr\u1ea3 v\u1ec1 ch\u1ec9 s\u1ed1 1-based trong correct (vd [1] cho A, [1,3] cho Checkbox). N\u1ebfu ch\u01b0a c\u00f3 \u0111\u00e1p \u00e1n, h\u00e3y t\u1ef1 gi\u1ea3i ch\u00ednh x\u00e1c v\u00e0 tr\u1ea3 v\u1ec1 \u0111\u00e1p \u00e1n 1-based k\u00e8m gi\u1ea3i th\u00edch ng\u1eafn g\u1ecdn ti\u1ebfng Vi\u1ec7t.\n" +
-      "4. T\u1ef1 ki\u1ec3m tra l\u1ea1i (self-check) ph\u00e2n s\u1ed1, s\u1ed1 m\u0169, ch\u1ec9 s\u1ed1 d\u01b0\u1edbi, th\u1ebb <u>...</u> v\u00e0 \u0111\u00e1p \u00e1n tr\u01b0\u1edbc khi tr\u1ea3 JSON.";
+    const cached = _runtimePromptCache["converter.ocr_fallback"];
+    if (cached) {
+      try { return formatOcrPromptFromConfig(JSON.parse(cached), subject, keepPrefix); } catch (e) { /* ignore */ }
+    }
+    return "";
   }
 
   const QUESTION_LIST_SCHEMA = {
@@ -2612,7 +2470,7 @@
         return { index: idx, question: q.text, type: q.type, options: q.options.filter(Boolean).map(function (o, k) { return (k + 1) + ". " + o; }) };
       });
       const res = await callGemini(apiKey, model, {
-        systemInstruction: { parts: [{ text: "B\u1ea1n l\u00e0 gi\u1ea3ng vi\u00ean xu\u1ea5t s\u1eafc. Gi\u1ea3i ch\u00ednh x\u00e1c t\u1eebng c\u00e2u h\u1ecfi, t\u1ef1 ki\u1ec3m tra ch\u00e9o (self-check) m\u1ee9c \u0111\u1ed9 t\u1ef1 tin (high/medium/low), tr\u1ea3 v\u1ec1 ch\u1ec9 s\u1ed1 1-based trong correct v\u00e0 gi\u1ea3i th\u00edch ng\u1eafn g\u1ecdn ti\u1ebfng Vi\u1ec7t (d\u00f9ng LaTeX $...$ cho To\u00e1n/L\u00fd/H\u00f3a)." }] },
+        promptTask: { taskId: "converter.solve_missing", params: {} },
         contents: [{ role: "user", parts: [{ text: JSON.stringify(items) }] }],
         generationConfig: { temperature: 0.1, responseMimeType: "application/json", responseSchema: schema }
       }, signal);
@@ -2673,7 +2531,7 @@
         return { index: st + offset, question: q.text, options: q.options.filter(Boolean).map(function (o, k) { return (k + 1) + ". " + o; }) };
       });
       const res = await callGemini(apiKey, model, {
-        systemInstruction: { parts: [{ text: "Gi\u1ea3i \u0111\u1ed9c l\u1eadp t\u1eebng c\u00e2u h\u1ecfi t\u1eeb \u0111\u1ea7u (kh\u00f4ng ph\u1ecfng \u0111o\u00e1n). Tr\u1ea3 v\u1ec1 \u0111\u00e1p \u00e1n 1-based trong independentCorrect, m\u1ee9c \u0111\u1ed9 t\u1ef1 tin (high/medium/low), v\u00e0 nh\u1eadn x\u00e9t ng\u1eafn g\u1ecdn ti\u1ebfng Vi\u1ec7t." }] },
+        promptTask: { taskId: "converter.double_check", params: {} },
         contents: [{ role: "user", parts: [{ text: JSON.stringify(items) }] }],
         generationConfig: { temperature: 0.0, responseMimeType: "application/json", responseSchema: schema }
       }, signal);
@@ -2716,8 +2574,8 @@
       cState.progressPct = Math.round(p0 + ((i / chunks.length) * (p1 - p0)));
       renderConverter();
       const res = await callGemini(apiKey, model, {
-        systemInstruction: { parts: [{ text: ocrPrompt(cState.subject, cState.keepPrefix) }] },
-        contents: [{ role: "user", parts: [{ text: "\u0110\u1ecdc \u0111o\u1ea1n \u0111\u1ec1 thi sau, chu\u1ea9n h\u00f3a to\u00e0n b\u1ed9 c\u00e2u h\u1ecfi tr\u1eafc nghi\u1ec7m v\u00e0 gi\u1ea3i ch\u00ednh x\u00e1c m\u1ecdi c\u00e2u h\u1ecfi (k\u00e8m gi\u1ea3i th\u00edch ng\u1eafn g\u1ecdn v\u00e0 m\u1ee9c \u0111\u1ed9 t\u1ef1 tin confidence):\n\n" + chunks[i] }] }],
+        promptTask: { taskId: "converter.ocr_fallback", params: { mode: "unstructured", subject: cState.subject, keepPrefix: cState.keepPrefix, text: chunks[i] } },
+        contents: [{ role: "user", parts: [{ isPromptPlaceholder: true, text: "" }] }],
         generationConfig: { temperature: 0.1, responseMimeType: "application/json", responseSchema: QUESTION_LIST_SCHEMA }
       }, signal);
       const qs = Array.isArray(res && res.questions) ? res.questions.map(toConvItem).filter(Boolean) : [];
@@ -2743,6 +2601,8 @@
     cState.abortCtrl = new AbortController();
     const signal = cState.abortCtrl.signal;
     const model = getApiModel();
+    const excelCollected=[];
+    const previous=Object.fromEntries(["exams","questions","activeExamId","contexts","rawMarkdown","studyNoteMarkdown","docMeta","chunkStates","userAnswers"].map(k=>[k,cState[k]]));
     const baseQuestions = cState.appendMode ? cState.questions.slice() : [];
     const summaries = [];
     let stopped = false;
@@ -2770,7 +2630,7 @@
       renderConverter();
 
       // ---------- 1. EXCEL (.xlsx/.xls/.csv) DIRECT IMPORT (1-TO-1 PER FILE) ----------
-      const excelCollected = [];
+
       for (let ei = 0; ei < excelItems.length; ei++) {
         if (signal.aborted) { stopped = true; break; }
         try {
@@ -2881,7 +2741,7 @@
             if (cachedHit && cachedHit.parsedText) {
               cState.activeDocId = cachedHit.docId || "";
               const cachedUnwrapped = (D() && typeof D().unwrapMarkdownFence === "function") ? D().unwrapMarkdownFence(cachedHit.parsedText, true) : cachedHit.parsedText;
-              if (item.kind === "text" && /^---\s*\n[\s\S]*?mode\s*:/i.test(cachedUnwrapped.trim()) && (/^###\s*C\u00e2u\s*\d+/m.test(cachedUnwrapped) || /mode\s*:\s*["']?STUDY_NOTE/i.test(cachedUnwrapped))) {
+              if (item.kind === "text" && completeMarkdown(cachedUnwrapped)) {
                 splitMultiExamMarkdown(cachedHit.parsedText).forEach(function (seg, sIdx) {
                   tasks.push({
                     index: tasks.length,
@@ -2910,7 +2770,7 @@
             const segments = splitMultiExamMarkdown(rawMd);
             const firstSeg = segments[0] || "";
             // If user already uploaded a Digitizer-formatted Markdown file (fenced or unfenced), parse directly (0 token!)
-            if (/^---\s*\n[\s\S]*?mode\s*:/i.test(firstSeg.trim()) && (/^###\s*C\u00e2u\s*\d+/m.test(firstSeg) || /mode\s*:\s*["']?STUDY_NOTE/i.test(firstSeg))) {
+            if (completeMarkdown(firstSeg)) {
               segments.forEach(function (seg, sIdx) {
                 tasks.push({
                   index: tasks.length,
@@ -2991,7 +2851,7 @@
       if (!stopped && pasted) {
         const pastedSegments = splitMultiExamMarkdown(pasted);
         const firstSeg = pastedSegments[0] || "";
-        if (/^---\s*\n[\s\S]*?mode\s*:/i.test(firstSeg.trim()) && (/^###\s*C\u00e2u\s*\d+/m.test(firstSeg) || /mode\s*:\s*["']?STUDY_NOTE/i.test(firstSeg))) {
+        if (completeMarkdown(firstSeg)) {
           pastedSegments.forEach(function (seg, sIdx) {
             tasks.push({
               index: tasks.length,
@@ -3039,22 +2899,26 @@
           renderConverter();
           try {
             const userParts = task.isVision
-              ? [{ text: (cState.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (cState.subject !== "auto" ? ("[SUBJECT=" + cState.subject + "] ") : "") + "Chuy\u1ec3n \u0111\u1ed5i 100% n\u1ed9i dung t\u1eeb \u1ea3nh/\u0111\u1ec1 thi n\u00e0y sang Markdown chu\u1ea9n c\u1ea5u tr\u00fac:" }].concat(
+              ? [{ isPromptPlaceholder: true, text: "" }].concat(
                   (task.b64List || []).map(function (b64) { return { inlineData: { mimeType: b64.mimeType, data: b64.data } }; })
                 )
-              : [{ text: D().buildChunkUserPrompt(task.chunk, { autoSolve: cState.autoSolve, subject: cState.subject }) }];
+              : [{ isPromptPlaceholder: true, text: "" }];
+            const promptTask = task.isVision
+              ? { taskId: "converter.ocr_fallback", params: { mode: "vision_pipeline", autoSolve: cState.autoSolve, subject: cState.subject, keepPrefix: cState.keepPrefix } }
+              : { taskId: "converter.chunk_user", params: D().buildChunkUserPromptParams(task.chunk, { autoSolve: cState.autoSolve, subject: cState.subject }) };
 
             await streamMarkdownAI(apiKey, model, {
               systemInstruction: { parts: [{ text: masterSys }] },
+              promptTask: promptTask,
               contents: [{ role: "user", parts: userParts }],
               generationConfig: { temperature: 0.05, maxOutputTokens: 8192 }
             }, signal, function (delta) {
+              if(signal?.aborted)return;
               task.markdown += delta;
               const now = Date.now();
               if (now - lastRenderTs > 140) {
                 lastRenderTs = now;
-                mergeChunkDocsToState(baseQuestions.concat(excelCollected), false);
-                renderConverter();
+                displayStreamProgress(task);
               }
             });
             task.status = "done";
@@ -3069,12 +2933,13 @@
           } finally {
             doneCount++;
             cState.progressPct = Math.round(30 + (doneCount / Math.max(1, aiTasks.length)) * 68);
-            mergeChunkDocsToState(baseQuestions.concat(excelCollected), false);
-            renderConverter();
+            // The authoritative merge below parses each complete exam after all workers finish.
+            if(!signal?.aborted)displayStreamProgress(task);
           }
         }, signal);
       }
 
+      signal.throwIfAborted();
       mergeChunkDocsToState(baseQuestions.concat(excelCollected), true);
       const errChunks = cState.chunkStates.filter(function (s) { return s.status === "error"; }).length;
       setPipelineSteps("done", "done", errChunks > 0 ? "active" : "done",
@@ -3098,10 +2963,10 @@
         const firstErr = cState.chunkStates.find(function (s) { return s.status === "error"; });
         const reason = firstErr ? firstErr.error : "Kh\u00f4ng t\u00ecm th\u1ea5y n\u1ed9i dung h\u1ecdc li\u1ec7u h\u1ee3p l\u1ec7 ho\u1eb7c l\u1ed7i ph\u00e2n t\u00edch Markdown.";
         U().showToast(reason, "warning");
-        if (firstErr) openManualFallbackModal(reason);
+        if (firstErr) { cState.questions=previous.questions; openManualFallbackModal(reason); }
       }
     } catch (e) {
-      mergeChunkDocsToState(baseQuestions.concat(excelCollected), true);
+      Object.assign(cState,previous);
       if (e && e.name === "AbortError") U().showToast("\u0110\u00e3 d\u1eebng chuy\u1ec3n \u0111\u1ed5i. C\u00e1c c\u00e2u \u0111\u00e3 hi\u1ec3n th\u1ecb \u0111\u01b0\u1ee3c gi\u1eef nguy\u00ean.", "warning");
       else {
         const msg = formatFriendlyGeminiError(e && e.message);
@@ -3270,7 +3135,8 @@
     return results;
   }
 
-  function parseExcelFileAsync(file) {
+  async function parseExcelFileAsync(file) {
+    if(!window.XLSX)await Features.load("excel");
     return new Promise(function (resolve, reject) {
       if (!file || typeof XLSX === "undefined") {
         reject(new Error("Th\u01b0 vi\u1ec7n SheetJS ch\u01b0a t\u1ea3i xong."));
@@ -3315,11 +3181,11 @@
       const qt = q.qType || "MCQ";
       const effText = String(q.text || "").trim() || String(q.instruction || "").replace(/\*\*/g, "").trim();
       if (!effText) { errors++; return; }
-      const withText = q.text && q.text.trim() ? q : Object.assign({}, q, { text: effText });
+      const withText = {...q,text:effText};
       if (qt === "TF_GROUP") {
         const tfItems = Array.isArray(q.tfStatements) ? q.tfStatements : (Array.isArray(q.tfItems) ? q.tfItems : []);
         if (tfItems.length === 0) { errors++; return; }
-        const hasAns = q.tfAnswers && Object.keys(q.tfAnswers).length > 0;
+        const hasAns = tfItems.every(st=>typeof q.tfAnswers?.[st.key]==="boolean");
         if (!hasAns) { missingAns++; return; }
         valid++;
         validItems.push(Object.assign({}, withText));
@@ -3336,8 +3202,11 @@
         validItems.push(Object.assign({}, withText));
         return;
       }
-      const nonEmptyOpts = (q.options || []).map(function (o) { return String(o || "").trim(); }).filter(Boolean);
-      const cleanCorr = (q.correct || []).filter(function (c) { return c >= 0 && c < nonEmptyOpts.length; });
+      const indices=(q.options||[]).map((x,i)=>String(x??"").trim()?i:-1).filter(i=>i>=0);
+      const nonEmptyOpts=indices.map(i=>String(q.options[i]).trim());
+      const cleanCorr=(q.correct||[]).map(i=>indices.indexOf(i));
+      if(cleanCorr.includes(-1)||new Set(cleanCorr).size!==cleanCorr.length||(["single","Multiple Choice"].includes(q.type)&&cleanCorr.length>1)){errors++;return;}
+      if(q.optionIds?.length===q.options.length)withText.optionIds=indices.map(i=>q.optionIds[i]);
       if (nonEmptyOpts.length < 2) { errors++; return; }
       if (cleanCorr.length === 0) { missingAns++; return; }
       valid++;
@@ -3415,7 +3284,7 @@
     const ctxText = ctxObj ? String(ctxObj.content || "").trim() : String(q.context || "").trim();
     const effText = formatCell(q.text) || formatCell(String(q.instruction || "").replace(/\*\*/g, ""));
     return {
-      id: "q_" + Date.now() + "_" + i + "_" + Math.floor(Math.random() * 1000),
+      ...q,sourceId:q.sourceId||q.id,id:crypto.randomUUID(),
       qType: qt,
       text: effText,
       type: qt === "MCQ" ? (q.correct.length > 1 || q.type === "Checkbox" ? "multiple" : "single") : qt,
@@ -3423,7 +3292,7 @@
       correct: Array.isArray(q.correct) ? q.correct.slice() : [],
       tfStatements: Array.isArray(q.tfStatements) ? q.tfStatements.slice() : [],
       tfAnswers: (q.tfAnswers && typeof q.tfAnswers === "object") ? Object.assign({}, q.tfAnswers) : {},
-      answerText: formatCell(q.answerText || ""),
+      answerText: formatCell(String(q.answerText??"")),
       instruction: formatCell(q.instruction || ""),
       contextId: (ctxObj && ctxObj.displayId) ? ctxObj.displayId : (q.contextId || ""),
       context: ctxText,
@@ -3444,6 +3313,7 @@
       }
       return;
     }
+    if(validateAll().valid!==cState.questions.length)return U().showToast("Cần sửa các câu chưa hợp lệ trước khi lưu.","warning");
     let savedDeckCount = 0;
     if (groups.length > 1) {
       groups.forEach(function (g, idx) {
@@ -3453,8 +3323,7 @@
         const deckTag = g.subject || (U().$("convDeckTag") ? U().$("convDeckTag").value.trim() : "") || "T\u1ed5ng h\u1ee3p";
         const normalized = gv.validItems.map(buildImportableQuestion);
         if (normalized.length > 0) {
-          U().addOrMergeDeck({ mode: "new", title: deckTitle, tag: deckTag, targetDeckId: "", questions: normalized });
-          savedDeckCount++;
+          if(U().addOrMergeDeck({ mode: "new", title: deckTitle, tag: deckTag, targetDeckId: "", questions: normalized }))savedDeckCount++;
         }
       });
     } else {
@@ -3465,11 +3334,11 @@
         const mergeId = U().$("convMergeTarget") ? U().$("convMergeTarget").value : "";
         const normalized = v.validItems.map(buildImportableQuestion);
         if (normalized.length > 0) {
-          U().addOrMergeDeck({ mode: mergeId ? "merge" : "new", title: title, tag: tag, targetDeckId: mergeId, questions: normalized });
-          savedDeckCount = 1;
+          if(U().addOrMergeDeck({ mode: mergeId ? "merge" : "new", title: title, tag: tag, targetDeckId: mergeId, questions: normalized }))savedDeckCount=1;
         }
       }
     }
+    if(!savedDeckCount || savedDeckCount!==groups.length)return U().showToast("Đã lưu "+savedDeckCount+"/"+groups.length+" bộ. Hãy kiểm tra giới hạn và dung lượng.","warning");
     if (window.UETCloud && typeof window.UETCloud.backupToGoogleDrive === "function") {
       try {
         await window.UETCloud.backupToGoogleDrive();
@@ -3531,7 +3400,8 @@
     return rows;
   }
 
-  function doExport(ext, skipWarn) {
+  async function doExport(ext, skipWarn) {
+    if(!window.XLSX && !(await Features.ensure("excel")))return;
     if (typeof XLSX === "undefined") { U().showToast("Th\u01b0 vi\u1ec7n SheetJS ch\u01b0a t\u1ea3i xong.", "error"); return; }
     const run = function () {
       const groups = getExamGroups();
@@ -3545,10 +3415,11 @@
         const list = cState.scope === "answered"
           ? gv.validItems
           : g.questions.map(function (q) {
-              const nonEmpty = (q.options || []).map(function (o) { return String(o || "").trim(); }).filter(Boolean);
+              const indices=(q.options||[]).map((v,i)=>String(v??"").trim()?i:-1).filter(i=>i>=0);
+              const nonEmpty=indices.map(i=>q.options[i]);
               return Object.assign({}, q, {
                 options: nonEmpty,
-                correct: (q.correct || []).filter(function (c) { return c >= 0 && c < nonEmpty.length; })
+                correct: (q.correct||[]).map(i=>indices.indexOf(i)).filter(i=>i>=0)
               });
             });
         if (list.length === 0) return;
@@ -3606,6 +3477,7 @@
       U().showToast("Ch\u01b0a c\u00f3 c\u00e2u h\u1ecfi h\u1ee3p l\u1ec7 c\u00f3 \u0111\u00e1p \u00e1n \u0111\u1ec3 nh\u1eadp. H\u00e3y ch\u1ea1y AI gi\u1ea3i \u0111\u00e1p \u00e1n ho\u1eb7c ch\u1ecdn \u0111\u00e1p \u00e1n tr\u01b0\u1edbc.", "warning");
       return;
     }
+    if(v.valid!==cState.questions.length || cState.chunkStates.some(x=>x.status==="error"))return U().showToast("Cần sửa câu lỗi và thử lại phần gián đoạn trước khi nhập.","warning");
     warnIfUnverified(function () {
       if (groups.length > 1) {
         let count = 0;
@@ -3614,15 +3486,15 @@
           if (gv.valid === 0) return;
           const deckTitle = g.title || ("B\u1ed9 \u0111\u1ec1 " + (idx + 1) + " - " + dateStamp());
           const deckTag = g.subject || (U().$("convDeckTag") ? U().$("convDeckTag").value.trim() : "") || "T\u1ed5ng h\u1ee3p";
-          U().addOrMergeDeck({
+          if(U().addOrMergeDeck({
             mode: "new",
             title: deckTitle,
             tag: deckTag,
             targetDeckId: "",
             questions: gv.validItems.map(buildImportableQuestion)
-          });
-          count++;
+          }))count++;
         });
+        if(count!==groups.length)return U().showToast("Đã lưu "+count+"/"+groups.length+" bộ. Hãy kiểm tra giới hạn và dung lượng.","warning");
         U().showToast("\u0110\u00e3 nh\u1eadp " + count + " b\u1ed9 \u0111\u1ec1 ri\u00eang bi\u1ec7t v\u00e0o th\u01b0 vi\u1ec7n!", "success");
         return;
       }
@@ -4272,7 +4144,7 @@
         (qt === "ESSAY" ? "T\u1ef1 lu\u1eadn" : "Tr\u1eafc nghi\u1ec7m (MCQ)")));
 
       const cacheKey = makeExplainCacheKey(q);
-      const cachedExp = cState.explainCache && cState.explainCache[cacheKey];
+      const cachedExp = cachedExplanation(cacheKey);
       const shownExp = q.explanation || cachedExp || "";
       const isExplaining = cState.explainingId === idx;
       const ua = cState.userAnswers[idx] || {};
@@ -4790,7 +4662,7 @@
     });
   }
 
-  function onConverterClick(e) {
+  async function onConverterClick(e) {
     const b = e.target.closest ? e.target.closest("[data-cact]") : null;
     if (!b || b.disabled) return;
     const act = b.getAttribute("data-cact");
@@ -4914,7 +4786,9 @@
     else if (act === "send-studio") {
       const scopeQs = getActiveScopeQuestions();
       const v = validateList(scopeQs);
+      if(v.valid!==scopeQs.length)return U().showToast("Hãy kiểm tra đủ tất cả câu trước khi chuyển đề.","warning");
       if (v.valid === 0) { U().showToast("Ch\u01b0a c\u00f3 c\u00e2u h\u1ecfi h\u1ee3p l\u1ec7 \u0111\u1ec3 m\u1edf trong Creator Studio.", "warning"); return; }
+      if(!(await Features.ensure("studio"))||U().state.tab!=="converter")return;
       if (window.UETStudio && typeof window.UETStudio.openFromQuestions === "function") {
         const activeEx = cState.activeExamId !== "all" ? cState.exams.find(function (ex) { return ex.id === cState.activeExamId; }) : null;
         const title = (activeEx && activeEx.title) || (U().$("convDeckTitle") ? U().$("convDeckTitle").value : "").trim() || cState.docMeta.title || ("Quiz " + dateStamp());
@@ -4931,7 +4805,7 @@
         if (p === -1) q.correct.push(opt); else q.correct.splice(p, 1);
         q.correct.sort(function (a, b2) { return a - b2; });
       } else q.correct = q.correct.indexOf(opt) !== -1 ? [] : [opt];
-      q.suspect = false;
+      q.suspect = false; q.manual=true;
       renderConverter();
     }
     else if (act === "edit-inline") openQuickEditModal(Number(b.getAttribute("data-idx")));
@@ -4944,6 +4818,7 @@
       const wordCandidate = sel || corOpt || stripTags(q.text).slice(0, 80);
       const meaningCandidate = stripTags(q.explanation) || (corOpt && wordCandidate !== corOpt ? corOpt : "");
       const contextCandidate = stripTags(q.text);
+      if(!(await Features.ensure("vocabulary")))return;
       if (window.VocabStudioBridge && typeof window.VocabStudioBridge.quickAddWord === "function") {
         window.VocabStudioBridge.quickAddWord(wordCandidate, meaningCandidate, contextCandidate);
       }
@@ -5015,6 +4890,7 @@
     else if (t.hasAttribute("data-cedit")) {
       const q = cState.questions[Number(t.getAttribute("data-idx"))];
       if (!q) return;
+      q.manual=true;
       const kind = t.getAttribute("data-cedit");
       if (kind === "text") q.text = t.value;
       else if (kind === "opt") q.options[Number(t.getAttribute("data-opt"))] = t.value;
@@ -5050,6 +4926,7 @@
     openManualFallbackModal: openManualFallbackModal,
     importLocalMarkdown: importLocalMarkdown,
     resetAdminVerifyCache: resetAdminVerifyCache,
+    cancel:()=>{cState.explainController?.abort();cState.abortCtrl?.abort();},
     applySubRoute: applySubRoute,
     loadLegacyExam: loadLegacyExam,
     exportMarkdown: doExportMarkdown,

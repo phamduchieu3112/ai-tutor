@@ -9,6 +9,7 @@ const tls = require("tls");
 const crypto = require("crypto");
 const { maskApiKey, encryptSecret, isEncryptionConfigured } = require("../lib/crypto");
 const { handleAiProxy } = require("../lib/ai-proxy");
+const { handleRuntimePrompts } = require("../lib/prompt-store");
 const { handleAdminSystemKeys, handleAdminMe } = require("../lib/admin-keys");
 const { verifyAdminRequest } = require("../lib/auth");
 const storage = require("../lib/storage");
@@ -176,17 +177,14 @@ async function loadDb() {
       global.__AI_TUTOR_DB__ = merged;
       return merged;
     }
-  } catch (e) { /* fallback */ }
+  } catch (e) { throw e; }
   backfillRegisteredUsers(def);
   global.__AI_TUTOR_DB__ = def;
   return def;
 }
 
 async function saveDb(db) {
-  global.__AI_TUTOR_DB__ = db;
-  try {
-    await storage.saveAppDb(db);
-  } catch (e) { /* keep in memory on read-only fallback */ }
+  await storage.saveAppDb(db);
 }
 
 /* ============================================================
@@ -904,29 +902,6 @@ function upsertRegisteredUser(db, userInput, opts) {
   return { isNew: false, shouldNotify: false, user: existing };
 }
 
-function decodeJwtEmail(authHeader) {
-  try {
-    if (!authHeader || !authHeader.startsWith("Bearer ")) return "";
-    const parts = authHeader.slice(7).split(".");
-    if (parts.length < 2) return "";
-    let b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    while (b64.length % 4 !== 0) b64 += "=";
-    const payload = JSON.parse(Buffer.from(b64, "base64").toString("utf8"));
-    if (payload && payload.email_verified === true && typeof payload.email === "string") {
-      return payload.email.trim().toLowerCase();
-    }
-    return "";
-  } catch (e) { return ""; }
-}
-
-function getCallerEmail(req) {
-  const headers = (req && req.headers) || {};
-  const jwtEmail = decodeJwtEmail(headers.authorization || headers.Authorization || "");
-  if (jwtEmail) return jwtEmail;
-  const hdr = String(headers["x-user-email"] || headers["X-User-Email"] || "").trim().toLowerCase();
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hdr) ? hdr : "";
-}
-
 function normalizeGmail(email) {
   const e = String(email || "").trim().toLowerCase();
   const parts = e.split("@");
@@ -936,8 +911,9 @@ function normalizeGmail(email) {
   return e;
 }
 
-function isCallerAdmin(req) {
-  return normalizeGmail(getCallerEmail(req)) === ADMIN_EMAIL;
+async function isCallerAdmin(req) {
+  try { await verifyAdminRequest(req); return true; }
+  catch {return false;}
 }
 
 function readBody(req) {
@@ -952,9 +928,10 @@ function readBody(req) {
   }
   return new Promise(function (resolve) {
     let data = "";
+    req.setEncoding("utf8");
     req.on("data", function (c) {
       data += c;
-      if (data.length > 8 * 1024 * 1024) { try { req.destroy(); } catch (e) { /* */ } resolve({}); }
+      if (Buffer.byteLength(data,"utf8") > 8 * 1024 * 1024) { try { req.destroy(); } catch (e) { /* */ } resolve({}); }
     });
     req.on("end", function () {
       try { resolve(security.sanitizeInput(data ? JSON.parse(data) : {})); } catch (e) { resolve({}); }
@@ -1013,7 +990,7 @@ function mergeClientSnapshot(db, body, isAdminCaller, callerEmail) {
   }
 
   // 1. Merge subscriptions
-  if (body.subscriptions && typeof body.subscriptions === "object") {
+  if (isAdminCaller && body.subscriptions && typeof body.subscriptions === "object") {
     Object.keys(body.subscriptions).forEach(function (rawEmail) {
       const em = String(rawEmail || "").trim().toLowerCase();
       if (!em || (!isAdminCaller && em !== callerEmail)) return;
@@ -1214,11 +1191,54 @@ function buildBillingResponse(db, isAdminCaller, caller) {
   };
 }
 
-module.exports = async function apiHandler(req, res) {
+async function dispatchResult(db,sub) {
+  const event=db.lmsOutbox?.[sub.id];
+  const a=db.lmsAssignments[sub.assignCode];
+  if (!event || event.state!=="queued" || !attempts.reveal(a) || sub.score10==null) return;
+  const student=a.assignedStudents.find(s=>s.id===sub.studentId);
+  if (!student?.parentEmail) return;
+  event.state="sending";
+  await saveDb(db);
+  try {
+    const base=String(process.env.PUBLIC_SITE_URL || "https://ai-tutor.phamduchieu.site").replace(/\/+$/,"");
+    const reviewUrl=base+"/creator-studio?assign="+encodeURIComponent(a.code)+"&attempt="+encodeURIComponent(sub.id);
+    const tpl=buildLmsEmailTemplate({...sub,reviewUrl,breakdown:[]},"result","vi");
+    const sent=process.env.NODE_ENV==="test" && process.env.TUTOR_MOCK_MAIL==="1"
+      ? {ok:true,messageId:"mock-"+sub.id}
+      : await sendTransactionalEmail({to:student.parentEmail,subject:tpl.subject,html:tpl.html,text:tpl.text,
+        eventType:"result",payload:{studentId:student.id,assignmentId:a.id,submissionId:sub.id}});
+    event.state=sent.ok?"sent":"failed";
+    event.messageId=sent.messageId || "";
+    if (sent.ok) sub.parentReportSentAt=new Date().toISOString();
+  } catch { event.state="failed"; }
+  sub.parentEmailStatus=event.state;
+  await saveDb(db);
+}
+
+const attempts = require("../lib/attempts");
+const {verifyUserRequest} = require("../lib/auth");
+async function verifiedEmail(req) {
+  try { return String((await verifyUserRequest(req)).email||"").trim().toLowerCase(); }
+  catch { return ""; }
+}
+let writeQueue = Promise.resolve();
+module.exports = async function apiHandler(req,res) {
+  if (!["POST","PUT","PATCH","DELETE"].includes(req.method) || resolveApiPath(req)==="/api/ai/proxy") return handle(req,res);
+  req.body=await readBody(req);
+  req.receivedAt=Date.now();
+  const result=writeQueue.then(()=>handle(req,res));
+  writeQueue=result.catch(()=>{});
+  return result;
+};
+
+async function handle(req, res) {
   const p = resolveApiPath(req);
   const method = String((req && req.method) || "GET").toUpperCase();
 
   // Enterprise Zero-Exposure AI Proxy & System Key Pool Management
+  if (p === "/api/ai/runtime-prompts") {
+    return handleRuntimePrompts(req, res);
+  }
   if (p === "/api/ai/proxy") {
     return handleAiProxy(req, res);
   }
@@ -1252,7 +1272,7 @@ module.exports = async function apiHandler(req, res) {
         return sendJson(res, 429, { error: "Qu\u00e1 nhi\u1ec1u y\u00eau c\u1ea7u. Vui l\u00f2ng th\u1eed l\u1ea1i sau " + rl.retryAfterSec + " gi\u00e2y." });
       }
       const body = await readBody(req);
-      const caller = getCallerEmail(req) || String((body && body.email) || "").trim().toLowerCase();
+      const caller = await verifiedEmail(req);
       if (!caller || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(caller)) {
         return sendJson(res, 400, { error: "Email kh\u00f4ng h\u1ee3p l\u1ec7." });
       }
@@ -1291,7 +1311,9 @@ module.exports = async function apiHandler(req, res) {
       if (!body || !body.deck || !Array.isArray(body.deck.questions) || body.deck.questions.length === 0) {
         return sendJson(res, 400, { error: "B\u1ed9 \u0111\u1ec1 chia s\u1ebb kh\u00f4ng h\u1ee3p l\u1ec7.", code: "INVALID_PAYLOAD" });
       }
-      const caller = getCallerEmail(req) || "guest";
+      const caller = await verifiedEmail(req) || "guest";
+      if(caller==="guest" && (req.headers.authorization || req.headers["x-user-email"] || body.isPublic===false || body.deck.isPublic===false))
+        return sendJson(res,401,{error:"Cần đăng nhập lại để xác nhận chủ sở hữu."});
       let code = String(body.code || body.deck.shareCode || "").trim().toUpperCase();
       if (!/^AIT-[A-Z0-9]{4,8}$/.test(code)) {
         code = "AIT-" + Math.floor(1000 + Math.random() * 9000);
@@ -1303,7 +1325,7 @@ module.exports = async function apiHandler(req, res) {
       } else {
         // Ownership check if overwriting an existing share code
         const existing = await storage.getShareByCode(code);
-        if (existing && existing.createdBy && existing.createdBy !== "guest" && caller !== ADMIN_EMAIL && existing.createdBy.toLowerCase() !== caller.toLowerCase()) {
+        if (existing && (caller==="guest" || (caller!==ADMIN_EMAIL && String(existing.createdBy).toLowerCase()!==caller))) {
           return sendJson(res, 403, { error: "Kh\u00f4ng c\u00f3 quy\u1ec1n ghi \u0111\u00e8 m\u00e3 \u0111\u1ec1 c\u1ee7a ng\u01b0\u1eddi kh\u00e1c.", code: "FORBIDDEN" });
         }
       }
@@ -1348,7 +1370,7 @@ module.exports = async function apiHandler(req, res) {
       const entry = await storage.getShareByCode(code);
       if (!entry) return sendJson(res, 404, { error: "Quiz Not Found", code: "QUIZ_NOT_FOUND" });
       const isPublic = entry.isPublic !== false && (!entry.deck || entry.deck.isPublic !== false);
-      const caller = getCallerEmail(req) || "";
+      const caller = await verifiedEmail(req);
       const isOwner = !!(caller && entry.createdBy && (caller.toLowerCase() === String(entry.createdBy).toLowerCase() || caller.toLowerCase() === ADMIN_EMAIL));
       if (!isPublic && !isOwner) {
         return sendJson(res, 403, { error: "This Quiz is Private", code: "QUIZ_PRIVATE" });
@@ -1360,8 +1382,8 @@ module.exports = async function apiHandler(req, res) {
       const code = decodeURIComponent(shareMatch[1]).trim().toUpperCase();
       const entry = await storage.getShareByCode(code);
       if (!entry) return sendJson(res, 404, { error: "Quiz Not Found", code: "QUIZ_NOT_FOUND" });
-      const caller = getCallerEmail(req) || "";
-      const isOwner = !!(caller && (!entry.createdBy || entry.createdBy === "guest" || caller.toLowerCase() === String(entry.createdBy).toLowerCase() || caller.toLowerCase() === ADMIN_EMAIL));
+      const caller = await verifiedEmail(req);
+      const isOwner = !!(caller && (caller.toLowerCase() === String(entry.createdBy).toLowerCase() || caller.toLowerCase() === ADMIN_EMAIL));
       if (!isOwner) {
         return sendJson(res, 403, { error: "Ch\u1ec9 ch\u1ee7 s\u1edf h\u1eefu m\u1edbi c\u00f3 quy\u1ec1n thay \u0111\u1ed5i quy\u1ec1n truy c\u1eadp Quiz.", code: "FORBIDDEN" });
       }
@@ -1385,13 +1407,17 @@ module.exports = async function apiHandler(req, res) {
 
     /* ---------- Cloud User Data Sync API ---------- */
     if (p === "/api/cloud/sync" && method === "GET") {
-      const caller = normalizeGmail(getCallerEmail(req));
+      let caller;
+      try {caller=normalizeGmail((await verifyUserRequest(req)).email);}
+      catch {return sendJson(res,401,{error:"Cần đăng nhập lại để đồng bộ."});}
       if (!caller) return sendJson(res, 401, { error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." });
       const data = await storage.getCloudUser(caller);
       return sendJson(res, 200, { ok: true, data: data || null });
     }
     if (p === "/api/cloud/sync" && method === "PUT") {
-      const caller = normalizeGmail(getCallerEmail(req));
+      let caller;
+      try {caller=normalizeGmail((await verifyUserRequest(req)).email);}
+      catch {return sendJson(res,401,{error:"Cần đăng nhập lại để đồng bộ."});}
       if (!caller) return sendJson(res, 401, { error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." });
       const body = await readBody(req);
       const prev = await storage.getCloudUser(caller);
@@ -1412,26 +1438,34 @@ module.exports = async function apiHandler(req, res) {
           cloudUpdatedAt: prev.updatedAt || ""
         });
       }
+      if ((prev?.revision || 0) !== (body.revision || 0)) {
+        return sendJson(res,409,{ok:false,code:"REVISION_CONFLICT",error:"Bản sao đã thay đổi. Tải lại trước khi đồng bộ."});
+      }
       // Stale backup overwrite protection
       const prevTs = prev && prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
       const incTs = body && (body.updatedAt || body.exportedAt) ? Date.parse(body.updatedAt || body.exportedAt) : Date.now();
-      if (prev && prevTs && incTs && incTs < prevTs && !body.forceReplace) {
+      if (body.revision === undefined && prev && prevTs && incTs && incTs < prevTs && !body.forceReplace) {
         return sendJson(res, 409, { error: "Stale backup rejected to protect newer cloud data.", code: "STALE_BACKUP", cloudUpdatedAt: prev.updatedAt });
       }
       const next = Object.assign({}, prev || {}, body, { userEmail: caller, updatedAt: new Date().toISOString() });
+      next.revision = (prev?.revision || 0) + 1;
       await storage.saveCloudUser(caller, next);
-      return sendJson(res, 200, { ok: true, updatedAt: next.updatedAt });
+      return sendJson(res, 200, { ok: true, updatedAt: next.updatedAt, revision: next.revision });
     }
 
     /* ---------- Vocab Studio Cloud & Supabase Hybrid Sync API ---------- */
     if (p === "/api/vocab/sync" && method === "GET") {
-      const caller = getCallerEmail(req);
+      let caller;
+      try { caller=normalizeGmail((await verifyUserRequest(req)).email); }
+      catch { return sendJson(res,401,{error:"Cần đăng nhập lại để đồng bộ."}); }
       if (!caller) return sendJson(res, 401, { error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." });
       const data = await storage.getVocabUser(caller);
       return sendJson(res, 200, { ok: true, data: data || null });
     }
     if (p === "/api/vocab/sync" && method === "PUT") {
-      const caller = getCallerEmail(req);
+      let caller;
+      try { caller=normalizeGmail((await verifyUserRequest(req)).email); }
+      catch { return sendJson(res,401,{error:"Cần đăng nhập lại để đồng bộ."}); }
       if (!caller) return sendJson(res, 401, { error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." });
       const body = await readBody(req);
       const next = {
@@ -1448,14 +1482,14 @@ module.exports = async function apiHandler(req, res) {
 
     /* ---------- Billing State & Bidirectional Sync ---------- */
     if (p === "/api/billing/state" && method === "GET") {
-      const caller = getCallerEmail(req);
+      const caller = await verifiedEmail(req);
       const db = await loadDb();
-      return sendJson(res, 200, buildBillingResponse(db, isCallerAdmin(req), caller));
+      return sendJson(res, 200, buildBillingResponse(db, await isCallerAdmin(req), caller));
     }
 
     if (p === "/api/billing/sync" && method === "POST") {
-      const caller = getCallerEmail(req);
-      const isAdminCaller = isCallerAdmin(req);
+      const caller = await verifiedEmail(req);
+      const isAdminCaller = await isCallerAdmin(req);
       const body = await readBody(req);
       const db = await loadDb();
       const merged = mergeClientSnapshot(db, body, isAdminCaller, caller);
@@ -1476,7 +1510,7 @@ module.exports = async function apiHandler(req, res) {
       const rl = security.checkSlidingWindowRateLimit("unranked_free", security.getClientIp(req), 20, 10 * 60 * 1000);
       if (!rl.allowed) return sendJson(res, 429, { ok: false, error: "Qu\u00e1 nhi\u1ec1u y\u00eau c\u1ea7u. Vui l\u00f2ng th\u1eed l\u1ea1i sau." });
       const body = await readBody(req);
-      const caller = getCallerEmail(req) || String((body && body.email) || "").trim().toLowerCase();
+      const caller = await verifiedEmail(req);
       if (!caller || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(caller)) {
         return sendJson(res, 401, { error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." });
       }
@@ -1503,7 +1537,7 @@ module.exports = async function apiHandler(req, res) {
         return sendJson(res, 429, { error: "Qu\u00e1 nhi\u1ec1u y\u00eau c\u1ea7u thanh to\u00e1n. Th\u1eed l\u1ea1i sau " + rl.retryAfterSec + " gi\u00e2y." });
       }
       const body = await readBody(req);
-      const caller = getCallerEmail(req) || String((body && body.userEmail) || "").trim().toLowerCase();
+      const caller = await verifiedEmail(req);
       if (!caller) return sendJson(res, 401, { error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." });
       const planKey = String((body && body.plan) || "").trim().toLowerCase();
       if (!PLAN_PRICES[planKey]) return sendJson(res, 400, { error: "G\u00f3i thanh to\u00e1n kh\u00f4ng h\u1ee3p l\u1ec7." });
@@ -1615,6 +1649,25 @@ module.exports = async function apiHandler(req, res) {
     }
 
     /* ---------- LMS Cloud Assignment Sync & Public Incognito Access ---------- */
+    let owner;
+    if (["/api/lms/assignments/revoke","/api/lms/assignments/sync","/api/lms/grade","/api/lms/submissions/delete"].includes(p)) {
+      try { owner=(await verifyUserRequest(req)).email; }
+      catch { return sendJson(res,401,{error:"Cần xác thực giáo viên."}); }
+    }
+    if(p==="/api/lms/assignments/revoke" && method==="POST"){
+      const db=await loadDb();
+      const a=db.lmsAssignments?.[String(req.body.code||"").trim().toUpperCase()];
+      if(!a || !owner || a.owner!==owner || a.id!==req.body.id)return sendJson(res,403,{error:"Không có quyền thu hồi."});
+      if(!a.revoked){a.revoked=true;a.revokedAt=new Date().toISOString();await saveDb(db);}
+      return sendJson(res,200,{ok:true,id:a.id,revoked:true});
+    }
+    if (p === "/api/lms/grade" && method==="POST") {
+      const db=await loadDb();
+      const submission=attempts.mark(db,req.body,owner);
+      await saveDb(db);
+      await dispatchResult(db,submission);
+      return sendJson(res,200,{ok:true,submission});
+    }
     if (p === "/api/lms/assignments/sync" && method === "POST") {
       const body = await readBody(req);
       const db = await loadDb();
@@ -1632,6 +1685,16 @@ module.exports = async function apiHandler(req, res) {
         if (!a || !a.code) continue;
         const code = String(a.code).trim().toUpperCase();
         if (!code) continue;
+        const existing=db.lmsAssignments[code];
+        if (existing && existing.owner!==owner) return sendJson(res,403,{error:"Không có quyền sửa."});
+        const snapshot=attempts.snapshot(a.quizSnapshot);
+        const snapshotHash=attempts.digest(snapshot);
+        const id=String(a.id || ("as_"+code));
+        if (Object.values(db.lmsAssignments).some(other=>other.id===id && other.code!==code) ||
+          existing && (existing.snapshotHash!==snapshotHash || existing.id!==id)) {
+          return sendJson(res,409,{code:"IMMUTABLE",error:"Hãy giao bản mới với mã khác."});
+        }
+        if (existing) {syncedIds.push(id);continue;}
         const studentsArr = Array.isArray(a.assignedStudents) ? a.assignedStudents : [];
         db.lmsAssignments[code] = {
           id: String(a.id || ("as_" + code)),
@@ -1640,7 +1703,7 @@ module.exports = async function apiHandler(req, res) {
           gradeLevel: String(a.gradeLevel || "unclassified"),
           subject: String(a.subject || ""),
           quizId: String(a.quizId || ""),
-          quizSnapshot: a.quizSnapshot || null,
+          quizSnapshot:snapshot,snapshotHash,owner,rulesVersion:1,
           targetMode: String(a.targetMode || "students"),
           targetClass: String(a.targetClass || ""),
           targetStudentIds: Array.isArray(a.targetStudentIds) ? a.targetStudentIds.map(String) : [],
@@ -1674,23 +1737,10 @@ module.exports = async function apiHandler(req, res) {
       if (syncedCount > 0) await saveDb(db);
 
       const idSet = new Set(syncedIds);
-      if (Array.isArray(body.submissions) && body.submissions.length) {
-        const subMap = new Map(db.lmsSubmissions.map(function (s) { return [String(s.id), s]; }));
-        let subAdded = false;
-        body.submissions.forEach(function (s) {
-          if (s && s.id && !subMap.has(String(s.id))) {
-            db.lmsSubmissions.push(s);
-            subMap.set(String(s.id), s);
-            subAdded = true;
-          }
-        });
-        if (subAdded) await saveDb(db);
-      }
-
       const cloudSubs = db.lmsSubmissions.filter(function (s) {
-        return s && (idSet.has(String(s.assignmentId)) || (s.assignCode && db.lmsAssignments[s.assignCode]));
+        return s && idSet.has(String(s.assignmentId));
       });
-      return sendJson(res, 200, { ok: true, syncedCount: syncedCount, submissions: cloudSubs });
+      return sendJson(res, 200, { ok: true, syncedCount, submissions: cloudSubs, revoked:Object.values(db.lmsAssignments).filter(a=>a.revoked && a.owner===owner && idSet.has(a.id)).map(a=>a.id) });
     }
 
     if (p === "/api/lms/submissions/delete" && method === "POST") {
@@ -1707,6 +1757,7 @@ module.exports = async function apiHandler(req, res) {
       if (Array.isArray(db.lmsSubmissions)) {
         db.lmsSubmissions = db.lmsSubmissions.filter(function (s) {
           if (!s) return false;
+          if (db.lmsAssignments?.[s.assignCode]?.owner!==owner) return true;
           if (subId && String(s.id) === subId) return false;
           if (!subId && studentId && assignmentId && submittedAt &&
               String(s.studentId) === studentId &&
@@ -1739,7 +1790,7 @@ module.exports = async function apiHandler(req, res) {
         if (entry && String(s.assignmentId) === String(entry.id)) return true;
         if (s.assignCode && String(s.assignCode).toUpperCase() === code) return true;
         return false;
-      }) || allSubs.find(function (s) { return s && String(s.id) === attemptId; });
+      });
       if (!rawSub) {
         return sendJson(res, 404, { ok: false, code: "ATTEMPT_NOT_FOUND", error: "Không tìm thấy kết quả bài làm với mã này." });
       }
@@ -1753,6 +1804,9 @@ module.exports = async function apiHandler(req, res) {
           }
         }
       }
+      if (!entry || entry.revoked || !attempts.reveal(entry)) return sendJson(res,403,{error:"Chưa mở xem lại."});
+      if(urlObj.searchParams.has("receipt") && (rawSub.score10==null || entry.parentEmailEnabled===false ||
+        entry.parentEmailOverrides?.[rawSub.studentId]===false))return sendJson(res,403,{error:"Chưa mở phiếu phụ huynh."});
       const resolvedCode = (entry && entry.code) || rawSub.assignCode || code || "";
 
       const stuRec = entry && Array.isArray(entry.assignedStudents)
@@ -1761,7 +1815,7 @@ module.exports = async function apiHandler(req, res) {
 
       // Strip sensitive fields (parentEmail, parentEmailTarget, raw pin)
       const safeSub = {
-        id: rawSub.id,
+        id: rawSub.id,snapshotHash:rawSub.snapshotHash,attemptId:rawSub.attemptId,fromDraft:rawSub.fromDraft,
         assignmentId: rawSub.assignmentId,
         assignCode: rawSub.assignCode || resolvedCode,
         quizTitle: rawSub.quizTitle || (entry && entry.title) || "",
@@ -1769,6 +1823,7 @@ module.exports = async function apiHandler(req, res) {
         studentName: rawSub.studentName || (stuRec && stuRec.fullName) || "",
         className: (stuRec && stuRec.className) || rawSub.className || "",
         attemptNo: rawSub.attemptNo || 1,
+        totals:rawSub.totals,rulesVersion:rawSub.rulesVersion,
         score: rawSub.score10,
         score10: rawSub.score10,
         maxScore: 10,
@@ -1824,7 +1879,7 @@ module.exports = async function apiHandler(req, res) {
       }
       const db = await loadDb();
       const entry = db.lmsAssignments && db.lmsAssignments[code];
-      if (!entry) {
+      if (!entry || entry.revoked) {
         return sendJson(res, 404, { ok: false, code: "ASSIGNMENT_NOT_FOUND", error: "Không tìm thấy bài tập với mã " + code + "." });
       }
 
@@ -1839,7 +1894,11 @@ module.exports = async function apiHandler(req, res) {
         ? db.lmsSubmissions.find(function (s) { return s && String(s.id) === attemptId && String(s.assignmentId) === String(entry.id); })
         : null;
 
-      if (isClosed && !matchedSub) {
+      const resume=urlObj.searchParams.get("resume");
+      const resumeOnly=Boolean(isClosed && resume && (
+        db.lmsSubmissions?.some(s=>s.assignmentId===entry.id && s.attemptId===resume) ||
+        entry.assignedStudents.some(st=>db.lmsSessions?.[JSON.stringify([entry.id,st.id])]?.attemptId===resume)));
+      if (isClosed && !matchedSub && !resumeOnly) {
         return sendJson(res, 403, {
           ok: false,
           code: "ASSIGNMENT_CLOSED",
@@ -1859,9 +1918,10 @@ module.exports = async function apiHandler(req, res) {
           type: (q && q.type) || "single",
           text: (q && q.text) || "",
           options: Array.isArray(q && q.options) ? q.options : [],
-          tfStatements: tfStmts,
-          statements: tfStmts,
-          items: Array.isArray(q && q.items) ? q.items : [],
+          optionIds:q.optionIds || [],
+          tfStatements: tfStmts.map(st=>({key:st.key,text:st.text})),
+          statements: tfStmts.map(st=>({key:st.key,text:st.text})),
+          items: [],
           instruction: (q && q.instruction) || "",
           contextId: (q && q.contextId) || "",
           context: (q && q.context) || "",
@@ -1887,6 +1947,7 @@ module.exports = async function apiHandler(req, res) {
         isClosed: isClosed,
         canReveal: canReveal,
         assignment: {
+          snapshotHash:entry.snapshotHash,resumeOnly,serverStatus:isClosed?"closed":isUpcoming?"upcoming":"open",
           id: entry.id,
           code: entry.code,
           title: entry.title,
@@ -1910,245 +1971,21 @@ module.exports = async function apiHandler(req, res) {
           }
         },
         students: safeStudents,
-        submission: matchedSub || null
+        submission: matchedSub ? attempts.view(entry,matchedSub) : null
       });
     }
 
-    if (p === "/api/lms/verify-pin" && method === "POST") {
-      const rl = security.checkSlidingWindowRateLimit("lms_pin", security.getClientIp(req), 12, 5 * 60 * 1000);
-      if (!rl.allowed) {
-        return sendJson(res, 429, { ok: false, error: "Qu\u00e1 nhi\u1ec1u l\u1ea7n th\u1eed m\u00e3 PIN. Vui l\u00f2ng ch\u1edd " + rl.retryAfterSec + " gi\u00e2y." });
+    const action = {"/api/lms/verify-pin":"start","/api/lms/public-submit":"submit","/api/lms/draft":"draft"}[p];
+    if (action && method==="POST") {
+      if (action==="start") {
+        const rl=security.checkSlidingWindowRateLimit("lms_pin",security.getClientIp(req),12,300000);
+        if (!rl.allowed) return sendJson(res,429,{error:"Quá nhiều lần thử."});
       }
-      const body = await readBody(req);
-      const code = String(body.code || "").trim().toUpperCase();
-      const studentId = String(body.studentId || "").trim();
-      const pin = String(body.pin || "").trim();
-      const db = await loadDb();
-      const entry = db.lmsAssignments && db.lmsAssignments[code];
-      if (!entry) {
-        return sendJson(res, 404, { ok: false, code: "ASSIGNMENT_NOT_FOUND", error: "Không tìm thấy bài tập." });
-      }
-      const student = (entry.assignedStudents || []).find(function (s) { return String(s.id) === studentId; });
-      if (!student) {
-        return sendJson(res, 404, { ok: false, code: "STUDENT_NOT_FOUND", error: "Học sinh không có trong danh sách bài giao." });
-      }
-      if (student.pin && String(student.pin).trim() !== pin) {
-        return sendJson(res, 401, { ok: false, code: "INVALID_PIN", error: "Mã PIN 4 số không chính xác. Vui lòng thử lại." });
-      }
-      const prevSubs = (Array.isArray(db.lmsSubmissions) ? db.lmsSubmissions : []).filter(function (s) {
-        return s && String(s.assignmentId) === String(entry.id) && String(s.studentId) === studentId;
-      });
-      if (entry.maxAttempts > 0 && prevSubs.length >= entry.maxAttempts) {
-        return sendJson(res, 403, {
-          ok: false,
-          code: "MAX_ATTEMPTS_REACHED",
-          error: "Bạn đã hết lượt làm bài cho bài tập này.",
-          latestSubmission: prevSubs[prevSubs.length - 1]
-        });
-      }
-      return sendJson(res, 200, {
-        ok: true,
-        student: { id: student.id, fullName: student.fullName, className: student.className, school: student.school },
-        attemptNo: prevSubs.length + 1,
-        prevSubmissionsCount: prevSubs.length
-      });
-    }
-
-    if (p === "/api/lms/public-submit" && method === "POST") {
-      const body = await readBody(req);
-      const code = String(body.code || "").trim().toUpperCase();
-      const studentId = String(body.studentId || "").trim();
-      const pin = String(body.pin || "").trim();
-      const answers = (body.answers && typeof body.answers === "object") ? body.answers : {};
-      const durationSec = Math.max(1, Math.round(Number(body.durationSeconds || body.durationSec || 1)));
-      const tabSwitches = Math.max(0, Math.round(Number(body.tabSwitches || 0)));
-
-      const db = await loadDb();
-      const entry = db.lmsAssignments && db.lmsAssignments[code];
-      if (!entry) {
-        return sendJson(res, 404, { ok: false, code: "ASSIGNMENT_NOT_FOUND", error: "Không tìm thấy bài tập." });
-      }
-      const student = (entry.assignedStudents || []).find(function (s) { return String(s.id) === studentId; });
-      if (!student) {
-        return sendJson(res, 404, { ok: false, code: "STUDENT_NOT_FOUND", error: "Học sinh không có trong danh sách." });
-      }
-      if (student.pin && String(student.pin).trim() !== pin) {
-        return sendJson(res, 401, { ok: false, code: "INVALID_PIN", error: "Mã PIN không hợp lệ." });
-      }
-
-      if (!Array.isArray(db.lmsSubmissions)) db.lmsSubmissions = [];
-      const prevSubs = db.lmsSubmissions.filter(function (s) {
-        return s && String(s.assignmentId) === String(entry.id) && String(s.studentId) === studentId;
-      });
-
-      const origQs = (entry.quizSnapshot && Array.isArray(entry.quizSnapshot.questions)) ? entry.quizSnapshot.questions : [];
-      const letters = ["A", "B", "C", "D", "E", "F"];
-      const normText = function (s) {
-        return String(s || "").trim().toLowerCase()
-          .replace(/[“”"'`]/g, "")
-          .replace(/\s+/g, " ")
-          .replace(/\s*([.,?!;:])\s*/g, "$1")
-          .replace(/[.]+$/, "")
-          .trim();
-      };
-      const normQType = function (q) {
-        const raw = String((q && (q.qType || q.type)) || "MCQ").toUpperCase();
-        if (raw === "TF_GROUP" || raw === "TRUE_FALSE_GROUP") return "TF_GROUP";
-        if (raw === "SHORT_ANSWER" || raw === "SHORT") return "SHORT_ANSWER";
-        if (raw === "ORDERING" || raw === "ORDER") return "ORDERING";
-        if (raw === "ESSAY" || raw === "FREE_TEXT") return "ESSAY";
-        return "MCQ";
-      };
-      const records = origQs.map(function (q, idx) {
-        const qid = String((q && q.id) || ("q_" + idx));
-        const qt = normQType(q);
-        const hasOpts = Array.isArray(q && q.options) && q.options.length > 0;
-        const rawAns = answers[qid];
-
-        if (qt === "MCQ" && hasOpts) {
-          const pickedRaw = Array.isArray(rawAns) ? rawAns.map(Number).filter(Number.isFinite) : [];
-          const picked = pickedRaw.slice().sort(function (a, b) { return a - b; });
-          const corr = (Array.isArray(q.correct) ? q.correct.map(Number).filter(Number.isFinite) : []).slice().sort(function (a, b) { return a - b; });
-          const ok = corr.length > 0 && picked.length === corr.length && picked.every(function (v, i) { return v === corr[i]; });
-          return { qId: qid, q: q, picked: picked, userAnswer: picked, ok: ok };
-        }
-        if (qt === "TF_GROUP") {
-          const tfPick = (rawAns && typeof rawAns === "object" && !Array.isArray(rawAns)) ? rawAns : {};
-          const stmts = (Array.isArray(q.tfStatements) && q.tfStatements.length) ? q.tfStatements : (Array.isArray(q.statements) ? q.statements : []);
-          const keyMap = (q.tfAnswers && typeof q.tfAnswers === "object") ? q.tfAnswers : {};
-          const keys = stmts.length ? stmts.map(function (st, si) { return (st && st.key) ? String(st.key) : String.fromCharCode(97 + si); }) : Object.keys(keyMap);
-          let matched = 0;
-          keys.forEach(function (k) {
-            if (typeof keyMap[k] === "boolean" && tfPick[k] === keyMap[k]) matched++;
-          });
-          const ok = keys.length > 0 && matched === keys.length;
-          return { qId: qid, q: q, picked: [], userAnswer: tfPick, ok: ok };
-        }
-        const userText = typeof rawAns === "string" ? rawAns.trim() : "";
-        const expected = String((q && q.answerText) || (Array.isArray(q && q.acceptedAnswers) ? q.acceptedAnswers.join(" | ") : "") || "").trim();
-        let ok = false;
-        if (userText && expected) {
-          const nu = normText(userText);
-          const cands = expected.split(/\s*[|\/]\s*/).map(normText).filter(Boolean);
-          ok = cands.indexOf(nu) !== -1 || normText(expected) === nu;
-        }
-        return { qId: qid, q: q, picked: [], userAnswer: userText, ok: ok };
-      });
-      const correctCount = records.filter(function (r) { return r.ok; }).length;
-      const total = records.length || 1;
-      const score10 = Math.round((correctCount / total) * 100) / 10;
-      const nowIso = new Date().toISOString();
-      const subId = "sub_" + Date.now();
-
-      const sub = {
-        id: subId,
-        assignmentId: entry.id,
-        assignCode: entry.code,
-        quizTitle: entry.title,
-        studentId: student.id,
-        studentName: student.fullName,
-        attemptNo: prevSubs.length + 1,
-        score10: score10,
-        correctCount: correctCount,
-        totalQuestions: total,
-        durationSec: durationSec,
-        tabSwitches: tabSwitches,
-        records: records,
-        askTeacherIds: [],
-        submittedAt: nowIso,
-        parentEmailStatus: "",
-        parentEmailTarget: student.parentEmail || "",
-        parentEmailSentAt: "",
-        parentReportSentAt: "",
-        parentReadAt: ""
-      };
-
-      // Server-side automatic parent report email using server-stored parentEmail
-      let emailResult = { sent: false, reason: "skipped" };
-      const overrideOff = entry.parentEmailOverrides && entry.parentEmailOverrides[student.id] === false;
-      if (entry.parentEmailEnabled !== false && !overrideOff && student.parentEmail) {
-        const siteUrl = String(process.env.PUBLIC_SITE_URL || "https://ai-tutor.phamduchieu.site").replace(/\/+$/, "");
-        const reviewUrl = siteUrl + "/creator-studio?assign=" + encodeURIComponent(entry.code) + "&attempt=" + encodeURIComponent(subId);
-        const breakdown = records.map(function (r, idx) {
-          const q = r.q || {};
-          const qt = normQType(q);
-          const opts = Array.isArray(q.options) ? q.options : [];
-          const fmt = function (arr) {
-            return arr.map(function (i) { return (letters[i] || String(i + 1)) + (opts[i] ? (": " + String(opts[i]).replace(/<[^>]+>/g, "").slice(0, 120)) : ""); }).join("; ");
-          };
-          let pickedText = "Chưa trả lời";
-          let correctText = "—";
-          if (qt === "MCQ" && opts.length > 0) {
-            pickedText = r.picked && r.picked.length ? fmt(r.picked) : "Chưa trả lời";
-            correctText = Array.isArray(q.correct) && q.correct.length ? fmt(q.correct) : "—";
-          } else if (qt === "TF_GROUP") {
-            const tfPick = (r.userAnswer && typeof r.userAnswer === "object" && !Array.isArray(r.userAnswer)) ? r.userAnswer : {};
-            const tfKey = (q.tfAnswers && typeof q.tfAnswers === "object") ? q.tfAnswers : {};
-            const pKeys = Object.keys(tfPick);
-            const kKeys = Object.keys(tfKey);
-            pickedText = pKeys.length ? pKeys.map(function (k) { return k + ": " + (tfPick[k] ? "Đúng" : "Sai"); }).join(" | ") : "Chưa trả lời";
-            correctText = kKeys.length ? kKeys.map(function (k) { return k + ": " + (tfKey[k] ? "Đúng" : "Sai"); }).join(" | ") : "—";
-          } else {
-            pickedText = (typeof r.userAnswer === "string" && r.userAnswer.trim()) ? r.userAnswer.trim() : "Chưa trả lời";
-            correctText = String(q.answerText || (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers.join(" | ") : "") || "—").trim() || "—";
-          }
-          return {
-            index: idx + 1,
-            prompt: String(q.text || "").replace(/<[^>]+>/g, "").trim(),
-            pickedText: pickedText,
-            correctText: correctText,
-            ok: r.ok
-          };
-        });
-        const tpl = buildLmsEmailTemplate({
-          studentName: student.fullName,
-          className: student.className || "",
-          quizTitle: entry.title,
-          score10: score10,
-          correctCount: correctCount,
-          totalQuestions: total,
-          durationSec: durationSec,
-          tabSwitches: tabSwitches,
-          submittedAt: nowIso,
-          reviewUrl: reviewUrl,
-          breakdown: breakdown
-        }, "result", String(body.lang || "vi"));
-
-        const sendRes = await sendTransactionalEmail({
-          to: student.parentEmail,
-          subject: tpl.subject,
-          html: tpl.html,
-          text: tpl.text,
-          eventType: "result",
-          payload: { studentId: student.id, assignmentId: entry.id, submissionId: subId }
-        });
-        if (sendRes.ok && sendRes.messageId) {
-          sub.parentEmailStatus = "sent";
-          sub.parentEmailSentAt = sendRes.timestamp || nowIso;
-          sub.parentReportSentAt = sendRes.timestamp || nowIso;
-          sub.parentEmailMessageId = sendRes.messageId;
-          emailResult = { sent: true, to: student.parentEmail, provider: sendRes.provider, messageId: sendRes.messageId };
-        } else {
-          sub.parentEmailStatus = "failed";
-          sub.parentEmailError = sendRes.error || "Email delivery failed";
-          emailResult = { sent: false, to: student.parentEmail, error: sendRes.error || "Email delivery failed" };
-        }
-      }
-
-      db.lmsSubmissions.push(sub);
-      if (db.lmsSubmissions.length > 2000) db.lmsSubmissions = db.lmsSubmissions.slice(-2000);
+      const db=await loadDb();
+      const result=attempts.transact(db,req.body,action,req.receivedAt);
       await saveDb(db);
-
-      const now = Date.now();
-      const deadMs = entry.deadline ? new Date(entry.deadline).getTime() : 0;
-      const canReveal = entry.revealMode === "immediate" || (deadMs && now > deadMs);
-
-      return sendJson(res, 200, {
-        ok: true,
-        canReveal: canReveal,
-        submission: sub,
-        emailResult: emailResult
-      });
+      if (result.submission) await dispatchResult(db,db.lmsSubmissions.find(x=>x.id===result.submission.id));
+      return sendJson(res,200,result);
     }
 
     /* ---------- Automated VietQR Orders & SePay Webhook (MB Bank 316463) ---------- */
@@ -2158,7 +1995,7 @@ module.exports = async function apiHandler(req, res) {
         return sendJson(res, 429, { ok: false, error: "Qu\u00e1 nhi\u1ec1u y\u00eau c\u1ea7u t\u1ea1o \u0111\u01a1n. Th\u1eed l\u1ea1i sau " + rl.retryAfterSec + " gi\u00e2y." });
       }
       const body = await readBody(req);
-      const userEmail = String(getCallerEmail(req) || body.email || body.userEmail || "").trim().toLowerCase();
+      const userEmail = await verifiedEmail(req);
       const planId = String(body.planId || body.plan || "").trim().toLowerCase();
       if (!userEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(userEmail)) {
         return sendJson(res, 400, { ok: false, error: "Thi\u1ebfu email t\u00e0i kho\u1ea3n h\u1ee3p l\u1ec7." });
@@ -2243,7 +2080,7 @@ module.exports = async function apiHandler(req, res) {
       if (!order) {
         return sendJson(res, 404, { ok: false, code: "ORDER_NOT_FOUND", error: "Kh\u00f4ng t\u00ecm th\u1ea5y \u0111\u01a1n h\u00e0ng." });
       }
-      let callerEmail = getCallerEmail(req);
+      let callerEmail = await verifiedEmail(req);
       let callerIsVerifiedAdmin = false;
       try {
         const adm = await verifyAdminRequest(req);
@@ -2307,6 +2144,10 @@ module.exports = async function apiHandler(req, res) {
         return sendJson(res, 200, { success: true, idempotent: true, reason: "already_paid" });
       }
 
+      if(!Number.isSafeInteger(transferAmount) || transferAmount<=0 || !txId)
+        return sendJson(res,400,{success:false,error:"Dữ liệu giao dịch không hợp lệ."});
+      if(Object.values(db.sepayOrders).some(x=>x.orderCode!==orderCode && x.sepayTransactionId===txId))
+        return sendJson(res,409,{success:false,error:"Giao dịch đã được ghi cho đơn khác."});
       if (transferAmount < Number(order.expectedAmount || 0)) {
         order.status = "UNDERPAID";
         order.paidAmount = transferAmount;
@@ -2615,7 +2456,7 @@ module.exports = async function apiHandler(req, res) {
             if (code && pct >= 1 && pct <= 100 && !nextCodes[code]) {
               nextCodes[code] = true;
               delete db.deletedVouchers[code];
-              clean.push({ code: code, discountPercent: pct });
+              clean.push({ ...(db.vouchers||[]).find(x=>x.code===code),code: code, discountPercent: pct });
             }
           });
           (db.vouchers || []).forEach(function (oldV) {
@@ -2684,6 +2525,7 @@ module.exports = async function apiHandler(req, res) {
 
     return sendJson(res, 404, { error: "API endpoint not found: " + p });
   } catch (e) {
-    return sendJson(res, 500, { error: (e && e.message) || "Server error" });
+    if (e.domain) return sendJson(res,e.status,{ok:false,error:e.message,code:e.code});
+    return sendJson(res,500,{ok:false,error:"Không hoàn tất thao tác. Hãy thử lại."});
   }
 };

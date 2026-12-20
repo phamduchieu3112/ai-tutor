@@ -14,6 +14,7 @@
       "source": "/(.*)",
       "headers": [
         { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" },
+        { "key": "Cache-Control", "value": "private, no-cache" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "X-Frame-Options", "value": "DENY" },
         { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
@@ -22,6 +23,6 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.js?__path=/api/$1" },
-    { "source": "/((?!api/).*)", "destination": "/index.html" }
+    { "source": "/((?!api/|.*[.](?:js|css|json|png|svg|ico)$).*)", "destination": "/index.html" }
   ]
 }

@@ -2459,3 +2459,67 @@ button, input, select, textarea { font-family: inherit; }
   opacity: .8;
   font-size: .76rem;
 }
+
+#qbModal [hidden] {display:none!important}
+#qbModal .modal {max-height:92dvh;overflow:auto}
+#qbModal :is(input,textarea,select,button),[data-sact="order-item"] {min-height:44px}
+#qbModal :is(input,textarea,select) {max-width:100%;min-width:0}
+#qbModal .qb-toolbar {flex-wrap:wrap}
+#qbModal .field {min-width:0}
+#academicScore {font-size:1.15rem;color:var(--brand);font-weight:700;text-align:center}
+[data-sact="order-item"][aria-pressed="true"] {border-color:var(--brand);font-weight:700}
+@media(max-width:600px){
+  #qbModal .modal>div[style*="grid"],#qbModal .qz-builder-grid {grid-template-columns:1fr!important}
+  #qbModal .modal {width:100%;padding:14px}
+}
+
+:root {--focus-ring:#7767ff;--tap:44px}
+:focus-visible {outline:3px solid var(--focus-ring);outline-offset:3px}
+#resumePanel {
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:18px;
+  color:white;background:linear-gradient(118deg,#372898,#4b3ace 75%,#5851df);
+  border-radius:20px;padding:clamp(18px,3vw,32px);margin:16px 0 22px
+}
+#resumePanel span {font-size:.79rem;letter-spacing:.065em;font-weight:700}
+#resumePanel h2 {margin:8px 0;font-size:1.45rem;color:inherit;overflow-wrap:anywhere}
+#resumePanel>div {min-width:0;max-width:100%}
+#resumePanel>div+div {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#resumePanel .btn {background:white;color:#362591;border:1px solid white;min-height:var(--tap)}
+#resumePanel #authorNow {background:transparent;color:white;border-color:#bfbafa}
+#resumePanel progress {height:8px;width:min(320px,100%);accent-color:#6cf0d8}
+#questionMenu {display:none}
+#studyActive .q-nav button,#studioRoot .qz-tile,#studioRoot [data-sact="skip-question"] {min-height:var(--tap)}
+@media(max-width:900px) {
+  #studyActive .side-col {order:0;position:static}
+  #studyActive .side-col>.side-card:not(.timer-card) {display:none}
+  #studyActive.show-palette .side-col>.side-card:not(.timer-card) {display:block}
+  #studyActive .study-layout {display:flex;flex-direction:column;gap:10px}
+  #studyActive .q-card {padding:14px;order:0}
+  #studyActive .side-col {display:contents}
+  #studyActive .timer-card {order:-1;flex-direction:row;justify-content:flex-end;padding:0 6px;border:0;box-shadow:none;background:none}
+  #studyActive .ring-wrap {width:auto;height:auto}
+  #studyActive .ring-wrap svg,#studyActive .shortcut-hint,#studyActive .q-hint {display:none}
+  #studyActive .ring-text {position:static;transform:none;font-size:1rem;font-weight:700}
+  #studyActive .status-bar {padding:10px;gap:8px}
+  #studyActive .status-actions {gap:5px}
+  #studyActive .q-top {flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  #studyActive .option-card {padding:8px 10px;min-height:48px}
+  #studyActive .q-nav {gap:6px;margin-top:12px}
+  #questionMenu {display:inline-flex}
+  #studyActive .q-nav .btn {font-size:.84rem;padding:6px 12px}
+  #studyActive .q-nav #posLabel {order:-1;flex-basis:100%;text-align:center}
+  #studyActive #firstBtn,#studyActive #lastBtn {display:none}
+  #resumePanel .btn {flex:1;padding:8px 10px;font-size:.88rem}
+  #resumePanel>div {width:100%}
+  #resumePanel h2 {font-size:1.2rem}
+  #resumePanel {gap:10px}
+}
+@media(prefers-reduced-motion:reduce) {
+  *,*::before,*::after {animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+
+#dailyReview { margin:12px 0; padding:12px 16px; overflow-wrap:anywhere }
+#dailyReview label { display:flex; gap:10px; align-items:center; min-height:44px; cursor:pointer }
+#dailyReview select { min-height:44px; border-radius:8px; padding:6px; color:inherit; background:var(--surface,#fff) }
+
+#moduleStatus:not([hidden]){position:fixed;z-index:9999;top:10px;left:50%;transform:translateX(-50%);padding:10px 16px;border:1px solid var(--border);border-radius:12px;background:var(--card);color:var(--text)}

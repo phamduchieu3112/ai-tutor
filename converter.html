@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <link rel="stylesheet" href="/vocab.css?v=20261123a" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="/quiz-core.js"></script>
   <script defer src="/digitizer-engine.js?v=20261123b"></script>
   <script defer src="/vocab.js?v=20261123a"></script>
   <script>
@@ -922,40 +923,25 @@
       }
 
       /* ======================== GEMINI API ENGINE ======================== */
-      function buildOcrSystemPrompt(subject, keepPrefix) {
+      let _converterHtmlPromptCfg = null;
+      async function loadConverterHtmlPromptCfg(signal) {
+        if (_converterHtmlPromptCfg) return _converterHtmlPromptCfg;
+        const res = await fetch('/api/ai/runtime-prompts?task=converter_html.ocr_and_solve', { method: 'GET', cache: 'no-store', signal });
+        if (!res.ok) throw new Error('C\u1ea5u h\u00ecnh prompt h\u1ec7 th\u1ed1ng ch\u01b0a s\u1eb5n s\u00e0ng (HTTP ' + res.status + '). H\u00e3y d\u00f9ng trang /converter (Master Prompt Fallback 0 Token).');
+        const data = await res.json();
+        if (!data || !data.ok || !data.template) throw new Error('C\u1ea5u h\u00ecnh prompt kh\u00f4ng h\u1ee3p l\u1ec7.');
+        _converterHtmlPromptCfg = JSON.parse(data.template);
+        return _converterHtmlPromptCfg;
+      }
+      function buildOcrSystemPromptFromCfg(cfg, subject, keepPrefix) {
         if (window.AIDigitizer && window.AIDigitizer.MASTER_SYSTEM_PROMPT) {
           return window.AIDigitizer.MASTER_SYSTEM_PROMPT;
         }
-        const subjectGuide = {
-          math: `CH\u1ebe \u0110\u1ed8 CHUY\u00caN TO\u00c1N - L\u00dd - H\u00d3A:
-- M\u1ecdi c\u00f4ng th\u1ee9c to\u00e1n h\u1ecdc, bi\u1ec3u th\u1ee9c, bi\u1ebfn s\u1ed1, s\u1ed1 m\u0169, ch\u1ec9 s\u1ed1, ph\u00e2n s\u1ed1, c\u0103n th\u1ee9c, t\u00edch ph\u00e2n, gi\u1edbi h\u1ea1n, logarit, h\u1ec7 ph\u01b0\u01a1ng tr\u00ecnh, ma tr\u1eadn, vect\u01a1, g\u00f3c, k\u00fd hi\u1ec7u t\u1eadp h\u1ee3p B\u1eaeT BU\u1ed8C ph\u1ea3i vi\u1ebft b\u1eb1ng LaTeX chu\u1ea9n v\u00e0 b\u1ecdc trong $...$ (inline) ho\u1eb7c $$...$$ (block).
-- V\u00ed d\u1ee5 chu\u1ea9n: $\\frac{x+1}{x-2}$, $\\sqrt[3]{x^2+1}$, $u_{n+1}$, $H_{2}SO_{4}$, $\\int_{0}^{1} f(x)\\,dx$, $\\lim_{x \\to 0}$, $\\vec{AB}$, $\\widehat{ABC}$, $x \\in (-\\infty; +\\infty)$, $\\mathbb{R}$, $\\begin{cases} x+y=1 \\\\ x-y=2 \\end{cases}$.
-- TUY\u1ec6T \u0110\u1ed0I KH\u00d4NG r\u00fat g\u1ecdn hay chuy\u1ec3n ph\u00e2n s\u1ed1 th\u00e0nh d\u1ea1ng x+1/x-2 g\u00e2y sai ngh\u0129a to\u00e1n h\u1ecdc. Ki\u1ec3m tra t\u1eebng d\u1ea5u +, -, ngo\u1eb7c v\u00e0 ch\u1ec9 s\u1ed1.`,
-          english: `CH\u1ebe \u0110\u1ed8 CHUY\u00caN TI\u1ebeNG ANH & NG\u00d4N NG\u1eee:
-- B\u1eaeT BU\u1ed8C nh\u1eadn di\u1ec7n ch\u00ednh x\u00e1c t\u1eebng k\u00fd t\u1ef1 ho\u1eb7c c\u1ee5m t\u1eeb b\u1ecb G\u1ea0CH CH\u00c2N trong \u1ea3nh (\u0111\u1eb7c bi\u1ec7t b\u00e0i t\u1eadp ph\u00e1t \u00e2m, t\u00ecm l\u1ed7i sai, t\u1eeb \u0111\u1ed3ng ngh\u0129a/tr\u00e1i ngh\u0129a) v\u00e0 b\u1ecdc ch\u00ednh x\u00e1c b\u1eb1ng th\u1ebb <u>...</u>. V\u00ed d\u1ee5: biom<u>a</u>ss, a<u>c</u>tivity, effi<u>c</u>ient, <u>Although</u> it rained.
-- B\u1ecdc ph\u1ea7n IN \u0110\u1eacM b\u1eb1ng <b>...</b>, ph\u1ea7n IN NGHI\u00caNG b\u1eb1ng <i>...</i>.
-- Gi\u1eef nguy\u00ean ch\u00ednh x\u00e1c d\u1ea5u tr\u1ecdng \u00e2m (', ,) v\u00e0 phi\u00ean \u00e2m IPA n\u1ebfu c\u00f3.
-- Gi\u1eef r\u00f5 r\u00e0ng ch\u1ed7 tr\u1ed1ng \u0111i\u1ec1n t\u1eeb b\u1eb1ng ________ \u0111\u00fang v\u1ecb tr\u00ed.`,
-          theory: `CH\u1ebe \u0110\u1ed8 M\u00d4N L\u00dd THUY\u1ebeT:
-- Gi\u1eef nguy\u00ean ch\u00ednh x\u00e1c n\u1ed9i dung t\u1eebng ch\u1eef, d\u1ea5u c\u00e2u ti\u1ebfng Vi\u1ec7t/ti\u1ebfng Anh.
-- N\u1ebfu c\u00f3 t\u1eeb in \u0111\u1eadm/in nghi\u00eang/g\u1ea1ch ch\u00e2n, b\u1ecdc b\u1eb1ng <b>, <i>, <u>; n\u1ebfu c\u00f3 c\u00f4ng th\u1ee9c, b\u1ecdc b\u1eb1ng LaTeX $...$.`,
-          auto: `CH\u1ebe \u0110\u1ed8 T\u1ef0 \u0110\u1ed8NG NH\u1eacN DI\u1ec6N M\u00d4N H\u1eccC:
-- N\u1ebfu c\u00f3 c\u00f4ng th\u1ee9c To\u00e1n/L\u00fd/H\u00f3a: B\u1eaeT BU\u1ed8C d\u00f9ng chu\u1ea9n LaTeX b\u1ecdc trong $...$ ho\u1eb7c $$...$$ (v\u00ed d\u1ee5 $\\frac{a}{b}$, $\\sqrt[n]{x}$, $x^{2n+1}$, $H_{2}SO_{4}$, $\\int_{a}^{b}$, $\\lim_{x \\to 0}$, $\\vec{AB}$, $\\widehat{ABC}$, $\\mathbb{R}$). Tuy\u1ec7t \u0111\u1ed1i kh\u00f4ng vi\u1ebft sai ph\u00e2n s\u1ed1/m\u0169/ch\u1ec9 s\u1ed1.
-- N\u1ebfu c\u00f3 ph\u1ea7n g\u1ea1ch ch\u00e2n (\u0111\u1eb7c bi\u1ec7t Ti\u1ebfng Anh ph\u00e1t \u00e2m/t\u00ecm l\u1ed7i sai): B\u1eaeT BU\u1ed8C b\u1ecdc ch\u00ednh x\u00e1c k\u00fd t\u1ef1/c\u1ee5m t\u1eeb b\u1ecb g\u1ea1ch ch\u00e2n b\u1eb1ng <u>...</u> (v\u00ed d\u1ee5: biom<u>a</u>ss). In \u0111\u1eadm b\u1ecdc <b>...</b>, in nghi\u00eang b\u1ecdc <i>...</i>. Gi\u1eef nguy\u00ean IPA v\u00e0 ch\u1ed7 tr\u1ed1ng ________.`
-        }[subject] || '';
-
-        const prefixRule = keepPrefix
-          ? 'Gi\u1eef nguy\u00ean ti\u1ec1n t\u1ed1 s\u1ed1 th\u1ee9 t\u1ef1 c\u00e2u h\u1ecfi (v\u00ed d\u1ee5 "C\u00e2u 1. ") \u1edf \u0111\u1ea7u tr\u01b0\u1eddng question, nh\u01b0ng b\u1ecf nh\u00e3n A., B., C., D. \u1edf \u0111\u1ea7u m\u1ed7i \u0111\u00e1p \u00e1n.'
-          : 'LO\u1ea0I B\u1ece ho\u00e0n to\u00e0n ti\u1ec1n t\u1ed1 "C\u00e2u 1.", "Question 1:", "1." \u1edf \u0111\u1ea7u c\u00e2u h\u1ecfi v\u00e0 lo\u1ea1i b\u1ecf "A.", "B.", "C.", "D.", "a)", "b)" \u1edf \u0111\u1ea7u m\u1ed7i ph\u01b0\u01a1ng \u00e1n tr\u1ea3 l\u1eddi.';
-
-        return `B\u1ea1n l\u00e0 chuy\u00ean gia s\u1ed1 h\u00f3a \u0111\u1ec1 thi chu\u1ea9n x\u00e1c 100%. H\u00e3y \u0111\u1ecdc \u1ea3nh \u0111\u1ec1 thi theo \u0111\u00fang th\u1ee9 t\u1ef1 t\u1eeb tr\u00ean xu\u1ed1ng d\u01b0\u1edbi, t\u1eeb tr\u00e1i sang ph\u1ea3i.
-${subjectGuide}
-
-QUY T\u1eaeC B\u1eaeT BU\u1ed8C:
-1. ${prefixRule}
-2. N\u1ebfu tr\u00ean \u1ea3nh c\u00f3 d\u1ea5u hi\u1ec7u \u0111\u00e1p \u00e1n \u0111\u00fang \u0111\u00e3 \u0111\u01b0\u1ee3c khoanh tr\u00f2n, t\u00f4 m\u00e0u, g\u1ea1ch ch\u00e2n c\u1ea3 \u0111\u00e1p \u00e1n, \u0111\u00e1nh d\u1ea5u t\u00edch ho\u1eb7c in \u0111\u1eadm \u0111\u00e1p \u00e1n \u0111\u00fang, \u0111i\u1ec1n ch\u1ec9 s\u1ed1 1-based v\u00e0o m\u1ea3ng "correct" (v\u00ed d\u1ee5 [1] cho A, [2] cho B, [1,3] cho nhi\u1ec1u \u0111\u00e1p \u00e1n). N\u1ebfu \u1ea3nh CH\u01afA \u0111\u00e1nh d\u1ea5u \u0111\u00e1p \u00e1n \u0111\u00fang, tr\u1ea3 v\u1ec1 m\u1ea3ng r\u1ed7ng [].
-3. N\u1ebfu c\u00e2u h\u1ecfi c\u00f3 nhi\u1ec1u h\u01a1n 1 \u0111\u00e1p \u00e1n \u0111\u00fang ho\u1eb7c ghi "ch\u1ecdn nhi\u1ec1u \u0111\u00e1p \u00e1n", \u0111\u1eb7t type = "Checkbox", ng\u01b0\u1ee3c l\u1ea1i \u0111\u1eb7t "Multiple Choice".
-4. T\u1ef1 ki\u1ec3m tra l\u1ea1i (self-check) to\u00e0n b\u1ed9 c\u00f4ng th\u1ee9c LaTeX, d\u1ea5u ngo\u1eb7c, s\u1ed1 m\u0169, ch\u1ec9 s\u1ed1 d\u01b0\u1edbi v\u00e0 th\u1ebb <u>...</u> tr\u01b0\u1edbc khi xu\u1ea5t JSON. Kh\u00f4ng b\u1ecf s\u00f3t c\u00e2u h\u1ecfi n\u00e0o.`;
+        const subjectGuide = (cfg && cfg.guides && cfg.guides[subject]) || '';
+        const prefixRule = keepPrefix ? cfg.prefixKeep : cfg.prefixDrop;
+        return String(cfg.ocrSystemTemplate || '')
+          .replace(/\{\{subjectGuide\}\}/g, subjectGuide)
+          .replace(/\{\{prefixRule\}\}/g, prefixRule);
       }
 
       async function callGeminiWithRetry(apiKey, model, payload, signal) {
@@ -1037,7 +1023,15 @@ QUY T\u1eaeC B\u1eaeT BU\u1ed8C:
         const model = $('optModel').value;
         const subject = $('optSubject').value;
         const keepPrefix = $('optKeepNumPrefix').checked;
-        const sysPrompt = buildOcrSystemPrompt(subject, keepPrefix);
+        let promptCfg;
+        try {
+          promptCfg = await loadConverterHtmlPromptCfg(state.abortCtrl.signal);
+        } catch (err) {
+          setBusyState(false);
+          showToast(err && err.message ? err.message : 'Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c c\u1ea5u h\u00ecnh prompt.', 'error');
+          return;
+        }
+        const sysPrompt = buildOcrSystemPromptFromCfg(promptCfg, subject, keepPrefix);
         const schema = {
           type: 'OBJECT',
           properties: {
@@ -1073,7 +1067,7 @@ QUY T\u1eaeC B\u1eaeT BU\u1ed8C:
               contents: [{
                 role: 'user',
                 parts: [
-                  { text: 'H\u00e3y tr\u00edch xu\u1ea5t to\u00e0n b\u1ed9 c\u00e2u h\u1ecfi tr\u1eafc nghi\u1ec7m t\u1eeb \u1ea3nh n\u00e0y theo \u0111\u00fang schema JSON.' },
+                  { text: promptCfg.ocrUserText },
                   { inlineData: { mimeType: b64.mimeType, data: b64.data } }
                 ]
               }],
@@ -1148,6 +1142,14 @@ QUY T\u1eaeC B\u1eaeT BU\u1ed8C:
 
         let solvedCount = 0;
         let stopped = false;
+        let promptCfg;
+        try {
+          promptCfg = await loadConverterHtmlPromptCfg(state.abortCtrl?.signal);
+        } catch (err) {
+          setBusyState(false);
+          showToast(err && err.message ? err.message : 'Kh\u00f4ng t\u1ea3i \u0111\u01b0\u1ee3c c\u1ea5u h\u00ecnh prompt.', 'error');
+          return;
+        }
         try {
           for (let start = 0; start < missingIndices.length; start += BATCH) {
             if (state.abortCtrl && state.abortCtrl.signal.aborted) { stopped = true; break; }
@@ -1165,7 +1167,7 @@ QUY T\u1eaeC B\u1eaeT BU\u1ed8C:
             const payload = {
               systemInstruction: {
                 parts: [{
-                  text: 'B\u1ea1n l\u00e0 gi\u1ea3ng vi\u00ean \u0111\u1ea1i h\u1ecdc xu\u1ea5t s\u1eafc. H\u00e3y gi\u1ea3i ch\u00ednh x\u00e1c t\u1eebng c\u00e2u h\u1ecfi tr\u1eafc nghi\u1ec7m v\u00e0 tr\u1ea3 v\u1ec1 ch\u1ec9 s\u1ed1 1-based trong m\u1ea3ng "correct" (v\u00ed d\u1ee5 [1] cho ph\u01b0\u01a1ng \u00e1n 1, [1,3] cho Checkbox) k\u00e8m "explanation" ng\u1eafn g\u1ecdn, r\u00f5 r\u00e0ng b\u1eb1ng ti\u1ebfng Vi\u1ec7t (d\u00f9ng LaTeX $...$ n\u1ebfu l\u00e0 To\u00e1n/L\u00fd/H\u00f3a).'
+                  text: promptCfg.solveSystemPrompt
                 }]
               },
               contents: [{ role: 'user', parts: [{ text: JSON.stringify(batchPayload) }] }],

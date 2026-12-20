@@ -94,18 +94,23 @@
     const raw = U().loadArr(U().KEYS.quizzes);
     return (Array.isArray(raw) ? raw : []).map(normalizeStudioQuiz).filter(Boolean);
   }
-  function saveQuizzes(list) { return U().saveJSON(U().KEYS.quizzes, list); }
+  function saveQuizzes(list) {
+    const ok = U().saveJSON(U().KEYS.quizzes, list);
+    if (!ok) U().showToast("Lưu thất bại. Hãy giữ trang mở, giải phóng bộ nhớ rồi thử lại.", "error");
+    return ok;
+  }
   function findQuizById(id) {
     const sid = String(id == null ? "" : id);
     return loadQuizzes().find(function (x) { return x && String(x.id) === sid; }) || null;
   }
 
+  let audioContext;
   function playTone(ok) {
     if (!sState.lobby.sound) return;
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
-      const ctx = new AC();
+      const ctx = audioContext || (audioContext = new AC());
       const o = ctx.createOscillator();
       const g = ctx.createGain();
       o.connect(g); g.connect(ctx.destination);
@@ -124,7 +129,7 @@
 
   function newEmptyQuiz() {
     return {
-      id: "qz_" + Date.now(),
+      id: "qz_" + crypto.randomUUID(),
       title: "Quiz m\u1edbi",
       tag: "T\u1ed5ng h\u1ee3p",
       isPublic: true,
@@ -136,27 +141,34 @@
   function persistQuizToStudioList(qz) {
     if (!qz || !Array.isArray(qz.questions) || qz.questions.length === 0) return qz;
     const saved = Object.assign({}, qz, { updatedAt: new Date().toISOString() });
-    const list = loadQuizzes().filter(function (x) { return x && x.id !== saved.id; });
+    const list = loadQuizzes();
+    if (list.some(x=>x.id===saved.id)) {
+      saved.id="qz_"+crypto.randomUUID();
+      saved.shareCode="";
+      saved.isPublic=false;
+    }
+    saved.revision=crypto.randomUUID();
     list.unshift(saved);
-    saveQuizzes(list);
+    if (!saveQuizzes(list)) return false;
+    Object.assign(qz,saved);
     return saved;
   }
 
   function normalizeStudioQuestion(q, i) {
     const rawQType = String((q && (q.qType || q.type)) || "").toUpperCase();
     const isNonMcq = rawQType === "TF_GROUP" || rawQType === "SHORT_ANSWER" || rawQType === "ORDERING" || rawQType === "ESSAY";
-    const opts = Array.isArray(q && q.options) ? q.options.filter(Boolean).slice() : [];
+    const opts = Array.isArray(q && q.options) ? q.options.slice() : [];
     const corr = Array.isArray(q && q.correct) ? q.correct.slice() : [];
     return Object.assign({}, q, {
-      id: (q && q.id) || ("sq_" + Date.now() + "_" + i),
+      id: (q && q.id) || ("sq_" + crypto.randomUUID() + "_" + i),
       qType: isNonMcq ? rawQType : "MCQ",
       text: (q && q.text) || "",
-      type: isNonMcq ? rawQType : (corr.length > 1 || (q && (q.type === "Checkbox" || q.type === "multiple")) ? "multiple" : "single"),
+      type: isNonMcq ? rawQType : (q?.type!=="single" && corr.length > 1 || (q && (q.type === "Checkbox" || q.type === "multiple")) ? "multiple" : "single"),
       options: opts,
       correct: corr,
       tfStatements: Array.isArray(q && q.tfStatements) ? q.tfStatements.slice() : [],
       tfAnswers: (q && q.tfAnswers && typeof q.tfAnswers === "object") ? Object.assign({}, q.tfAnswers) : {},
-      answerText: (q && q.answerText) || "",
+      answerText: String(q?.answerText??""),
       instruction: (q && q.instruction) || "",
       contextId: (q && q.contextId) || "",
       context: (q && q.context) || "",
@@ -190,7 +202,7 @@
     sState.quiz = cloneDeckToQuiz(deck);
     sState.editorPage = 1;
     if (o.saveToList !== false && sState.quiz.questions.length > 0) {
-      persistQuizToStudioList(sState.quiz);
+      if (!persistQuizToStudioList(sState.quiz)) { sState.screen="editor";render();return false; }
     }
     sState.screen = "editor";
     if (o.skipNav) return;
@@ -208,7 +220,7 @@
     const rawTitle = title || "Quiz t\u1eeb AI Converter";
     const tax = U().CURRICULUM ? U().CURRICULUM.detectTaxonomy({ title: rawTitle, tag: tag }) : { gradeLevel: "unclassified", subject: "" };
     sState.quiz = {
-      id: "qz_" + Date.now(),
+      id: "qz_" + crypto.randomUUID(),
       title: rawTitle,
       tag: tag || tax.subject || "T\u1ed5ng h\u1ee3p",
       gradeLevel: tax.gradeLevel,
@@ -218,7 +230,7 @@
       questions: (Array.isArray(items) ? items : []).map(normalizeStudioQuestion)
     };
     sState.editorPage = 1;
-    if (sState.quiz.questions.length > 0) persistQuizToStudioList(sState.quiz);
+    if (sState.quiz.questions.length > 0 && !persistQuizToStudioList(sState.quiz)) { sState.screen="editor";render();return false; }
     sState.screen = "editor";
     if (U().state && U().state.tab === "studio") {
       render();
@@ -255,10 +267,20 @@
     if (!qz) return;
     readEditorMetaIntoQuiz(qz);
     if (qz.questions.length === 0) { U().showToast("H\u00e3y th\u00eam \u00edt nh\u1ea5t 1 c\u00e2u h\u1ecfi tr\u01b0\u1edbc khi l\u01b0u Quiz.", "warning"); return; }
-    const list = loadQuizzes().filter(function (x) { return x && x.id !== qz.id; });
-    list.unshift(Object.assign({}, qz, { updatedAt: new Date().toISOString() }));
-    saveQuizzes(list);
-    U().showToast("\u0110\u00e3 l\u01b0u Quiz \"" + qz.title + "\" (" + (qz.isPublic ? "🌐 Public" : "🔒 Private") + ") v\u00e0o Creator Studio!", "success");
+    U().$("studioSaveState").textContent="Chưa lưu";
+    const list = loadQuizzes();
+    const previous = list.find(x => x.id === qz.id);
+    if ((previous?.revision || 0) !== (qz.revision || 0)) {
+      U().showToast("Lưu thất bại. Đề đã thay đổi ở trang khác. Hãy xuất bản nháp này trước khi tải lại.", "error");
+      return false;
+    }
+    const saved = {...qz, parentRevision:qz.revision||null,rulesVersion: 1, revision: crypto.randomUUID(), updatedAt: new Date().toISOString()};
+    U().$("studioSaveState").textContent="Chưa lưu";
+    if (!saveQuizzes([saved, ...list.filter(x => x.id !== qz.id)])) return false;
+    Object.assign(qz, saved);
+    checkpoint();
+    U().$("studioSaveState").textContent="Đã lưu trên thiết bị này";
+    return true;
   }
 
   function saveQuizToDeckBank() {
@@ -307,7 +329,31 @@
     if (curSearch.indexOf("receipt=") !== -1 && sState.screen === "parent-receipt") return;
     if (typeof U().syncHistory === "function") U().syncHistory(entry[0], entry[1], !!replace);
   }
+  function checkpointKey() {
+    return "studio.v1." + (U().state.user?.email || "guest");
+  }
+  function checkpoint() {
+    if (!sState.quiz || !["editor","play","summary","lobby"].includes(sState.screen)) return;
+    const {screen,quiz,lobby,play}=sState;
+    try {
+      sessionStorage.setItem(checkpointKey(),JSON.stringify({screen,quiz,lobby,play:screen==="play" || screen==="summary"?play:null}));
+    } catch {
+      U().showToast("Không thể lưu nháp phiên. Hãy xuất dữ liệu trước khi đóng.","warning");
+    }
+  }
   function applySubRoute(sub) {
+    if (!sState.quiz && ["editor","play","summary","lobby"].includes(sub)) {
+      try {
+        const snapshot=JSON.parse(sessionStorage.getItem(checkpointKey()));
+        if (snapshot?.screen===sub && snapshot.quiz) {
+          Object.assign(sState,snapshot);
+          if (sub==="play") {
+            if (!sState.play.locked) startQuestionClock(true);
+            else if (sState.lobby.showAnswer==="off") advancePlayQuestion();
+          }
+        }
+      } catch { U().showToast("Không đọc được bản nháp phiên.","error"); }
+    }
     // Never bounce back to empty Home screen while an ?assign= flow is active or loading
     const curSearch = window.location.search || "";
     const initLms = U() && typeof U().getInitialLmsParams === "function" ? U().getInitialLmsParams() : null;
@@ -329,6 +375,7 @@
   function render() {
     const root = U().$("studioRoot");
     if (!root) return;
+    checkpoint();
     syncStudioRoute(false);
     if (sState.screen === "home") renderHome(root);
     else if (sState.screen === "editor") renderEditor(root);
@@ -345,6 +392,16 @@
       sState.mounted = true;
       root.addEventListener("click", onStudioClick);
       root.addEventListener("change", onStudioChange);
+      root.addEventListener("input", e=>{
+        if (e.target.id==="qzShortInput") {
+          sState.play.shortText=e.target.value;
+          checkpoint();
+        }
+      });
+      window.addEventListener("pagehide",()=>{
+        if (sState.screen==="editor" && U().$("stQuizTitle")) readEditorMetaIntoQuiz(sState.quiz);
+        checkpoint();
+      });
     }
     if (typeof U().applyI18n === "function") U().applyI18n(root);
   }
@@ -427,7 +484,7 @@
         }
         return item;
       });
-      saveQuizzes(list);
+      if (!saveQuizzes(list)) return false;
 
       // Sync updated metadata back to matching deck in Kho đề (KEYS.decks)
       const curDecks = U().loadArr(U().KEYS.decks);
@@ -681,6 +738,7 @@
             '<div class="deck-actions">' +
               timeSelectHTML(q.time, 'data-sact="q-time" data-idx="' + idx + '" aria-label="Th\u1eddi gian c\u00e2u ' + (idx + 1) + '"') +
               '<button type="button" class="btn btn-outline btn-sm" data-sact="edit-q" data-idx="' + idx + '">✏️ Ch\u1ec9nh s\u1eeda</button>' +
+              (idx?'<button type="button" class="btn btn-outline btn-sm" data-sact="move-up" data-idx="'+idx+'">↑ Đưa lên</button>':'')+
               '<button type="button" class="btn btn-outline btn-sm" data-sact="dup-q" data-idx="' + idx + '">📋 Nh\u00e2n b\u1ea3n</button>' +
               '<button type="button" class="btn btn-outline btn-sm" data-sact="del-q" data-idx="' + idx + '">🗑 X\u00f3a</button>' +
             '</div>' +
@@ -695,6 +753,9 @@
       }).join("") + '</div>';
     }
     root.innerHTML = h;
+    root.querySelector('[data-sact="save-quiz"]').insertAdjacentHTML("afterend",
+      '<span id="studioSaveState" role="status"></span><button class="btn btn-outline" data-sact="draft-json">Xuất nháp JSON</button>');
+    root.oninput=()=>{if(U().$("studioSaveState")) U().$("studioSaveState").textContent="Chưa lưu";};
   }
 
   /* Quizizz-Style Question Builder Modal */
@@ -703,9 +764,13 @@
     if (!qz) return;
     const isNew = idx === -1;
     const q = isNew
-      ? { id: "sq_" + Date.now(), text: "", type: "single", options: ["", "", "", ""], correct: [0], time: 30, image: "", explanation: "" }
+      ? { id: "sq_" + crypto.randomUUID(), text: "", type: "single", options: ["", "", "", ""], correct: [0], time: 30, image: "", explanation: "" }
       : JSON.parse(JSON.stringify(qz.questions[idx]));
+    q.options ||= [];
+    q.correct ||= [];
+    q.optionIds=QuizCore.choices(q).slice();
     while (q.options.length < 5) q.options.push("");
+    while (q.optionIds.length<q.options.length) q.optionIds.push(crypto.randomUUID());
 
     const host = U().$("extraModals");
     if (!host) return;
@@ -730,10 +795,11 @@
         '</div>' +
         '<div id="qbImgRow" class="field' + (q.image ? "" : " hidden") + '">Link h\u00ecnh \u1ea3nh minh h\u1ecda<input type="url" id="qbImage" value="' + U().esc(q.image || "") + '" placeholder="https://..."></div>' +
         '<div class="field" style="margin-top:12px"><span>C\u00e1c ph\u01b0\u01a1ng \u00e1n tr\u1ea3 l\u1eddi (b\u1ea5m n\u00fat tr\u00f2n ✓ \u0111\u1ec3 ch\u1ecdn \u0111\u00e1p \u00e1n \u0111\u00fang)</span></div>' +
-        '<div class="qz-builder-grid">' + [0, 1, 2, 3, 4].map(function (k) {
+        '<div class="qz-builder-grid">' + q.options.map(function (_,k) {
           const on = q.correct.indexOf(k) !== -1;
           return '<div class="qz-opt-box c' + k + '">' +
             '<button type="button" class="qz-tick' + (on ? " on" : "") + '" data-qbtick="' + k + '" title="Ch\u1ecdn \u0111\u00e1p \u00e1n \u0111\u00fang">' + (on ? "✓" : "") + '</button>' +
+            (k?'<button type="button" class="btn btn-outline btn-sm" data-swap="'+k+'" aria-label="Đưa lựa chọn '+(k+1)+' lên trước">↑</button>':'')+
             '<input type="text" id="qbOpt_' + k + '" value="' + U().esc(q.options[k] || "") + '" placeholder="Ph\u01b0\u01a1ng \u00e1n ' + U().LETTERS.charAt(k) + (k >= 2 ? " (t\u00f9y ch\u1ecdn)" : "") + '">' +
           '</div>';
         }).join("") + '</div>' +
@@ -742,6 +808,42 @@
       '</div></div>';
 
     const modal = U().$("qbModal");
+    const selector = U().$("qbType");
+    for (const [key,label] of Object.entries({TF_GROUP:"Đúng / Sai",SHORT_ANSWER:"Trả lời ngắn",ORDERING:"Sắp xếp",ESSAY:"Tự luận"})) {
+      selector.add(new Option(label,key,false,q.type===key));
+    }
+    selector.setAttribute("aria-label","Loại câu hỏi");
+    const grid = modal.querySelector(".qz-builder-grid");
+    const oldOrder = q.order || [];
+    const statements = (q.tfStatements || []).map(st => ([true,"T"].includes(q.tfAnswers[st.key]) ? "+ " : "- ") + st.text);
+    const order = oldOrder.map(id => q.options[q.optionIds.indexOf(id)]);
+    grid.insertAdjacentHTML("afterend",
+      '<label class="field" id="qbVariants"><span></span><textarea rows="4" id="qbLines"></textarea></label>' +
+      '<label id="qbNumber"><input type="checkbox" '+(q.numeric?"checked":"")+'> So theo giá trị số</label>' +
+      '<label class="field">Ngữ liệu<textarea rows="2" id="qbContext">'+U().esc(q.context||"")+'</textarea></label>' +
+      '<label class="field">Trọng số<input type="number" step="any" min="0" id="qbWeight" value="'+U().esc(String(q.weight??1))+'"></label>');
+    const lines = U().$("qbLines");
+    const drafts = {TF_GROUP:statements.join("\n"),ORDERING:order.join("\n"),SHORT_ANSWER:(q.acceptedAnswers || [q.answerText || ""]).join("\n")};
+    let lastType = selector.value;
+    function updateType() {
+      const type = selector.value;
+      const mcq = type==="multiple" || type==="single";
+      grid.hidden = grid.previousElementSibling.hidden = !mcq;
+      U().$("qbVariants").hidden = mcq || type==="ESSAY";
+      U().$("qbNumber").hidden = type!=="SHORT_ANSWER";
+      U().$("qbVariants").firstChild.textContent = type==="TF_GROUP" ? "Mỗi dòng một mệnh đề, bắt đầu bằng + (đúng) hoặc - (sai)" :
+        type==="ORDERING" ? "Nhập các mục theo thứ tự đúng, mỗi dòng một mục" : "Đáp án được chấp nhận, mỗi dòng một đáp án";
+      lines.value = drafts[type] || "";
+      lastType = type;
+    }
+    selector.onchange = () => {
+      if (!isNew && !confirm("Đổi loại có thể thay đổi đáp án. Tiếp tục?")) { selector.value=lastType; return; }
+      drafts[lastType]=lines.value;
+      updateType();
+    };
+    updateType();
+    U().$("qbText").focus();
+    modal.addEventListener("keydown", e=>{if (e.key==="Escape" && !e.isComposing) U().$("qbCancel").click();});
     const ta = U().$("qbText");
     function wrapSel(open, close, placeholder) {
       const s = ta.selectionStart || 0, e = ta.selectionEnd || 0;
@@ -760,6 +862,19 @@
         else if (f === "u") wrapSel("<u>", "</u>", "ch\u1eef g\u1ea1ch ch\u00e2n");
         else if (f === "math") wrapSel("$", "$", "\\frac{a}{b}");
         else if (f === "img") U().toggleEl("qbImgRow", true);
+        return;
+      }
+      const move=ev.target.closest("[data-swap]");
+      if(move){
+        const k=Number(move.dataset.swap),before=k-1;
+        const a=U().$("qbOpt_"+before),b=U().$("qbOpt_"+k);
+        [a.value,b.value]=[b.value,a.value];
+        [q.optionIds[k],q.optionIds[before]]=[q.optionIds[before],q.optionIds[k]];
+        q.correct=q.correct.map(i=>i===k?before:i===before?k:i).sort((a,b)=>a-b);
+        modal.querySelectorAll("[data-qbtick]").forEach(el=>{
+          const on=q.correct.includes(Number(el.dataset.qbtick));
+          el.classList.toggle("on",on);el.textContent=on?"✓":"";
+        });
         return;
       }
       const tb = ev.target.closest("[data-qbtick]");
@@ -784,26 +899,45 @@
     U().on("qbSave", "click", function () {
       const text = ta.value.trim();
       if (!text) { U().showToast("Vui l\u00f2ng nh\u1eadp n\u1ed9i dung c\u00e2u h\u1ecfi.", "warning"); return; }
-      const opts = [], newCorr = [];
-      for (let k = 0; k < 5; k++) {
+      const opts = [], newCorr = [], ids = [];
+      const type = selector.value;
+      const mcq = type==="multiple" || type==="single";
+      for (let k = 0; k < q.options.length; k++) {
         const v = U().$("qbOpt_" + k).value.trim();
         if (v) {
           if (q.correct.indexOf(k) !== -1) newCorr.push(opts.length);
           opts.push(v);
+          ids.push(q.optionIds?.[k] || crypto.randomUUID());
         }
       }
-      if (opts.length < 2) { U().showToast("C\u1ea7n \u00edt nh\u1ea5t 2 ph\u01b0\u01a1ng \u00e1n tr\u1ea3 l\u1eddi.", "warning"); return; }
-      if (newCorr.length === 0) { U().showToast("Vui l\u00f2ng ch\u1ecdn \u00edt nh\u1ea5t 1 \u0111\u00e1p \u00e1n \u0111\u00fang.", "warning"); return; }
-      const item = {
-        id: q.id, text: text, type: newCorr.length > 1 || U().$("qbType").value === "multiple" ? "multiple" : "single",
-        options: opts, correct: newCorr, time: parseInt(U().$("qbTime").value, 10) || 0,
-        image: (U().$("qbImage") ? U().$("qbImage").value : "").trim(),
-        explanation: (U().$("qbExp") ? U().$("qbExp").value : "").trim()
-      };
+      const item = {...q, text, type, qType:mcq?"MCQ":type, time:Number(U().$("qbTime").value),
+        image:U().$("qbImage").value.trim(), explanation:U().$("qbExp").value.trim(),
+        weight:Number(U().$("qbWeight").value), context:U().$("qbContext").value,
+        options:mcq?opts:[], correct:mcq?newCorr:[], optionIds:mcq?ids:[]};
+      const rows = lines.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+      if (type==="TF_GROUP") {
+        if (rows.some(x=>!/^[+-]\s*./.test(x))) return U().showToast("Cần dấu + hoặc - trước từng ý.","warning");
+        item.tfAnswers={};
+        item.tfStatements=rows.map((line,i)=>{
+          const key=q.tfStatements?.[i]?.key || String.fromCharCode(97+i);
+          item.tfAnswers[key]=line.startsWith("+");
+          return {...q.tfStatements?.[i],key,text:line.slice(1).trim()};
+        });
+      } else if (type==="SHORT_ANSWER") {
+        item.acceptedAnswers=rows;
+        item.answerText=rows[0] || "";
+        item.numeric=U().$("qbNumber").firstChild.checked;
+      } else if (type==="ORDERING") {
+        item.order=rows.map((_,i)=>oldOrder[i] || crypto.randomUUID());
+        item.options=rows.slice().reverse();
+        item.optionIds=item.order.slice().reverse();
+      }
+      const error = QuizCore.issue(item);
+      if (error) return U().showToast(error,"warning");
       if (isNew) qz.questions.push(item); else qz.questions[idx] = item;
       host.innerHTML = "";
       render();
-      U().showToast("\u0110\u00e3 c\u1eadp nh\u1eadt c\u00e2u h\u1ecfi.", "success");
+      U().$("studioSaveState").textContent="Đã cập nhật câu • Chưa lưu đề";
     });
   }
 
@@ -1029,7 +1163,9 @@
   }
 
   /* ======================== 4.3 QUIZ PLAYER ======================== */
-  function startPlaySession(subsetQuestions) {
+  let launchVersion=0;
+  async function startPlaySession(subsetQuestions) {
+    const version=++launchVersion,screen=sState.screen;
     const qz = sState.quiz;
     if (!qz) return;
     stopStudioTimer();
@@ -1054,38 +1190,25 @@
       }
     }
 
+    if (!sourceQs.length) return U().showToast("Chưa có câu hỏi.","error");
+    for (const [i, q] of sourceQs.entries()) {
+      const error = QuizCore.issue(q);
+      if (error) return U().showToast("Câu " + (i+1) + " • " + error,"error");
+    }
+    if(new Set(sourceQs.map(q=>q.id)).size!==sourceQs.length)return U().showToast("Trùng mã câu hỏi.","error");
+    if(sourceQs.some(q=>q.image)){
+      const error=await QuizCore.checkImages(sourceQs);
+      if(version!==launchVersion || sState.quiz!==qz || screen!==sState.screen)return;
+      if(error)return U().showToast(error,"error");
+    }
     let list = sourceQs.map(function (q) {
-      const qt = q.qType || "MCQ";
-      let opts = (q.options || []).slice();
-      let corr = (q.correct || []).slice().sort(function (a, b) { return a - b; });
-      if (qt === "MCQ" && lb.shuffleO && advOk && opts.length > 0) {
-        const paired = opts.map(function (opt, idx) { return { opt: opt, ok: corr.indexOf(idx) !== -1 }; });
-        const sh = U().shuffleArray(paired);
-        opts = sh.map(function (p) { return p.opt; });
-        corr = sh.map(function (p, idx) { return p.ok ? idx : -1; }).filter(function (x) { return x !== -1; });
-      }
       const sec = lb.timeMode === "unlimited" ? 0 : (lb.timeMode === "uniform" ? lb.uniformSec : (Number(q.time) || 0));
-      return {
-        id: q.id,
-        qType: qt,
-        text: q.text,
-        type: q.type,
-        options: opts,
-        correct: corr,
-        tfStatements: Array.isArray(q.tfStatements) ? q.tfStatements.slice() : [],
-        tfAnswers: (q.tfAnswers && typeof q.tfAnswers === "object") ? Object.assign({}, q.tfAnswers) : {},
-        answerText: q.answerText || "",
-        instruction: q.instruction || "",
-        contextId: q.contextId || "",
-        context: q.context || "",
-        time: sec,
-        image: q.image || "",
-        explanation: q.explanation || ""
-      };
+      return {...QuizCore.prepare(q, lb.shuffleO && advOk && U().shuffleArray),time:sec};
     });
     if (lb.shuffleQ && advOk) list = U().shuffleArray(list);
 
     sState.play = {
+      attemptId: crypto.randomUUID(), rulesVersion:1,
       questions: list,
       sessionMeta: sessionMeta,
       idx: 0,
@@ -1110,17 +1233,18 @@
     render();
   }
 
-  function startQuestionClock() {
+  function startQuestionClock(resume) {
     stopStudioTimer();
     const pl = sState.play;
     if (!pl) return;
     const q = pl.questions[pl.idx];
-    pl.qStartMs = Date.now();
-    pl.remSec = q ? q.time : 0;
+    if (!resume) pl.qStartMs = Date.now();
+    pl.remSec = q ? Math.max(0,Math.ceil((pl.qStartMs+q.time*1000-Date.now())/1000)) : 0;
     if (!q || q.time <= 0) return;
+    if (!pl.remSec) return submitPlayAnswer(true);
     sState.timerId = setInterval(function () {
       if (!sState.play || sState.play.locked) { stopStudioTimer(); return; }
-      pl.remSec = Math.max(0, pl.remSec - 1);
+      pl.remSec = Math.max(0,Math.ceil((pl.qStartMs+q.time*1000-Date.now())/1000));
       const el = U().$("qzTimerBox");
       if (el) {
         el.textContent = "⏱ " + pl.remSec + "s";
@@ -1135,76 +1259,50 @@
 
   function submitPlayAnswer(isTimeout) {
     const pl = sState.play;
-    if (!pl || pl.locked) return;
+    if (!pl || pl.locked || sState.screen !== "play") return;
     stopStudioTimer();
     const q = pl.questions[pl.idx];
-    const elapsed = Date.now() - pl.qStartMs;
+    const elapsed = Math.max(0,Date.now() - pl.qStartMs);
+    isTimeout ||= q.time>0 && elapsed>=q.time*1000;
     pl.totalTimeMs += elapsed;
     const qt = q.qType || "MCQ";
-    const sel = isTimeout ? [] : pl.selected.slice().sort(function (a, b) { return a - b; });
-    const corr = (q.correct || []).slice().sort(function (a, b) { return a - b; });
-    let ok = false;
-    if (!isTimeout) {
-      if (qt === "TF_GROUP") {
-        const tfAns = pl.tfPick || {};
-        if (window.AIDigitizer && typeof window.AIDigitizer.scoreTfGroup2025 === "function") {
-          const sc = window.AIDigitizer.scoreTfGroup2025(tfAns, q.tfAnswers || {});
-          ok = sc.score >= 1.0;
-        } else {
-          const ks = Object.keys(q.tfAnswers || {});
-          ok = ks.length > 0 && ks.every(function (k) { return tfAns[k] === q.tfAnswers[k]; });
-        }
-      } else if (qt === "SHORT_ANSWER" || qt === "ORDERING") {
-        const txt = (U().$("qzShortInput") ? U().$("qzShortInput").value : (pl.shortText || "")).trim();
-        pl.shortText = txt;
-        if (window.AIDigitizer && typeof window.AIDigitizer.compareShortAnswer === "function") {
-          ok = window.AIDigitizer.compareShortAnswer(txt, q.answerText || "");
-        } else {
-          ok = txt.toLowerCase() === String(q.answerText || "").trim().toLowerCase();
-        }
-      } else if (qt === "ESSAY") {
-        const txt = (U().$("qzShortInput") ? U().$("qzShortInput").value : (pl.shortText || "")).trim();
-        pl.shortText = txt;
-        ok = txt.length > 0;
-      } else {
-        ok = sel.length === corr.length && sel.every(function (v, i) { return v === corr[i]; });
-      }
-    }
-
+    const sel = pl.selected.slice();
+    const answer = qt==="MCQ" ? sel.map(i=>q.optionIds[i]) : qt==="TF_GROUP" ? {...pl.tfPick} :
+      qt==="ORDERING" ? (pl.order || []).slice() : (U().$("qzShortInput")?.value ?? pl.shortText ?? "");
+    if (typeof answer==="string") pl.shortText=answer;
+    const result = QuizCore.grade(q,answer);
+    const ok = result.status==="correct";
+    pl.result=result;
     pl.locked = true;
     pl.lastOk = ok;
-    playTone(ok);
-
+    if (result.status !== "pending" && sState.lobby.showAnswer !== "off") playTone(ok);
     if (ok) {
       pl.streak++;
-      if (pl.streak > pl.maxStreak) pl.maxStreak = pl.streak;
-      const speedBonus = (sState.lobby.streak && U().can("studioAdv") && q.time > 0) ? Math.round((pl.remSec / q.time) * 400) : 0;
-      const streakBonus = (sState.lobby.streak && U().can("studioAdv")) ? Math.min(pl.streak * 100, 500) : 0;
-      pl.score += 600 + speedBonus + streakBonus;
-      if (!pl.redemptionMode) pl.correctCount++;
-      else {
-        // Redemption recovered a wrong question!
-        pl.correctCount++;
-        pl.wrongCount = Math.max(0, pl.wrongCount - 1);
-      }
-    } else {
-      pl.streak = 0;
-      if (!pl.redemptionMode) {
-        if (isTimeout && sel.length === 0) pl.skippedCount++;
-        else pl.wrongCount++;
-        if (sState.quiz && sState.quiz.deckId) U().recordMistake(sState.quiz.deckId, q);
+      pl.maxStreak=Math.max(pl.streak,pl.maxStreak);
+      const bonus=sState.lobby.streak && U().can("studioAdv");
+      pl.score+=600+(bonus ? Math.min(pl.streak*100,500)+(q.time ? Math.round(pl.remSec/q.time*400) : 0) : 0);
+    } else if (result.status!=="pending") {
+      pl.streak=0;
+      if (!pl.redemptionMode && sState.quiz?.deckId) U().recordMistake(sState.quiz.deckId,q);
+    }
+    const record={q,selected:sel,answer,result,ok,skipped:result.status==="blank",timeMs:elapsed,isTimeout};
+    if (!pl.redemptionMode) pl.records.push(record);
+    else {
+      const previous=pl.records.find(r=>r.q.id===q.id);
+      previous.retry=record;
+      if (ok) {
+        const {retry,...first}=previous;
+        Object.assign(previous,record,{first,redeemed:true});
       }
     }
-
-    if (!pl.redemptionMode) {
-      pl.records.push({ q: q, selected: sel, ok: ok, skipped: isTimeout && sel.length === 0, timeMs: elapsed });
-    } else {
-      const rec = pl.records.find(function (r) { return r.q.id === q.id && !r.ok; });
-      if (rec && ok) { rec.ok = true; rec.selected = sel; rec.redeemed = true; }
-    }
-
-    if (sState.lobby.showAnswer === "off" && !sState.lobby.showExplain) {
-      setTimeout(advancePlayQuestion, 250);
+    const totals=QuizCore.total(pl.records);
+    pl.correctCount=totals.correct;
+    pl.wrongCount=totals.wrong+totals.partial;
+    pl.skippedCount=totals.blank;
+    if (sState.lobby.showAnswer === "off") {
+      checkpoint();
+      const idx=pl.idx;
+      pl.auto=setTimeout(()=>{if (pl===sState.play && idx===pl.idx) advancePlayQuestion();},250);
     } else {
       render();
     }
@@ -1212,7 +1310,9 @@
 
   function advancePlayQuestion() {
     const pl = sState.play;
-    if (!pl) return;
+    if (!pl || !pl.locked || sState.screen!=="play") return;
+    clearTimeout(pl.auto);
+    pl.order=[]; pl.tfPick={}; pl.shortText="";
     if (pl.idx + 1 < pl.questions.length) {
       pl.idx++;
       pl.selected = [];
@@ -1226,7 +1326,7 @@
     }
     // Check Redemption Question (Silver+)
     if (!pl.redemptionDone && sState.lobby.redemption && U().can("studioAdv")) {
-      const wrongQs = pl.records.filter(function (r) { return !r.ok; }).map(function (r) { return r.q; });
+      const wrongQs = pl.records.filter(function (r) { return !r.ok && r.result.status!=="pending"; }).map(function (r) { return r.q; });
       if (wrongQs.length > 0) {
         pl.redemptionMode = true;
         pl.redemptionDone = true;
@@ -1249,20 +1349,22 @@
     const pl = sState.play;
     if (!pl) return;
     const total = pl.records.length || 1;
-    const score10 = ((pl.correctCount / total) * 10).toFixed(2);
+    pl.totals=QuizCore.total(pl.records);
+    const score10=pl.totals.score ?? "Chờ chấm";
     if (pl.sessionMeta && sState.quiz) {
       markSessionDone(sState.quiz.id, pl.sessionMeta.perSession, pl.sessionMeta.idx);
     }
     const sessSuffix = pl.sessionMeta ? (" – Phi\u00ean " + pl.sessionMeta.idx + "/" + pl.sessionMeta.totalSessions) : "";
-    U().recordStats(sState.quiz ? (sState.quiz.deckId || sState.quiz.id) : "studio", total, pl.correctCount);
-    U().saveExamHistory({
+    const saved=U().saveExamHistory({
       deckId: sState.quiz ? sState.quiz.id : "studio",
       deckTitle: (sState.quiz ? sState.quiz.title : "Quiz Studio") + sessSuffix + " (Studio)",
       date: new Date().toISOString(),
-      score: score10,
+      attemptId:pl.attemptId, rulesVersion:1, records:pl.records, totals:pl.totals, score: score10,
       correct: pl.correctCount,
       total: total
     });
+    if(saved)U().recordStats(sState.quiz ? (sState.quiz.deckId || sState.quiz.id) : "studio", total-pl.totals.pending, pl.correctCount);
+    if(saved===false)U().showToast("Chưa lưu được lịch sử. Hãy giữ tab kết quả.","error");
     sState.screen = "summary";
     render();
   }
@@ -1286,8 +1388,8 @@
           '<div class="progress-bar" style="flex:1"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
         '</div>' +
         (q.time > 0 ? '<span class="qz-timer' + (pl.remSec > 0 && pl.remSec < 5 ? " danger" : "") + '" id="qzTimerBox">⏱ ' + pl.remSec + 's</span>' : '<span class="badge">∞ Kh\u00f4ng gi\u1edbi h\u1ea1n</span>') +
-        (lb.streak && U().can("studioAdv") ? '<span class="qz-streak">🔥 Streak ' + pl.streak + '</span>' : "") +
-        '<span class="badge badge-ok" style="font-size:.9rem">⭐ ' + pl.score + ' \u0111i\u1ec3m</span>' +
+        (lb.showAnswer!=="off" && lb.streak && U().can("studioAdv") ? '<span class="qz-streak">🔥 Streak ' + pl.streak + '</span>' : "") +
+        (lb.showAnswer==="off"?"":'<span class="badge badge-ok" style="font-size:.9rem">⭐ ' + pl.score + ' \u0111i\u1ec3m</span>') +
         '<button type="button" class="btn btn-outline btn-sm" data-sact="quit-play">Tho\u00e1t</button>' +
       '</div>' +
 
@@ -1311,8 +1413,8 @@
             (q.tfStatements || []).map(function (st) {
               const uVal = tfPick[st.key];
               const kVal = q.tfAnswers ? q.tfAnswers[st.key] : undefined;
-              const tCls = uVal === true ? (pl.locked ? (kVal === true ? "btn-emerald" : "btn-danger") : "btn-primary") : (showFull && kVal === true ? "btn-emerald" : "btn-outline");
-              const fCls = uVal === false ? (pl.locked ? (kVal === false ? "btn-emerald" : "btn-danger") : "btn-primary") : (showFull && kVal === false ? "btn-emerald" : "btn-outline");
+              const tCls = uVal === true ? (showRW ? (kVal === true ? "btn-emerald" : "btn-danger") : "btn-primary") : (showFull && kVal === true ? "btn-emerald" : "btn-outline");
+              const fCls = uVal === false ? (showRW ? (kVal === false ? "btn-emerald" : "btn-danger") : "btn-primary") : (showFull && kVal === false ? "btn-emerald" : "btn-outline");
               return '<tr><td class="rich-text"><strong>' + U().esc(st.key) + ')</strong> ' + U().renderRich(st.text) + '</td>' +
                 '<td style="text-align:center"><button type="button" class="btn btn-sm ' + tCls + '" data-sact="play-tf" data-tfkey="' + U().esc(st.key) + '" data-tfval="true"' + (pl.locked ? " disabled" : "") + '>\u0110\u00fang</button></td>' +
                 '<td style="text-align:center"><button type="button" class="btn btn-sm ' + fCls + '" data-sact="play-tf" data-tfkey="' + U().esc(st.key) + '" data-tfval="false"' + (pl.locked ? " disabled" : "") + '>Sai</button></td></tr>';
@@ -1320,7 +1422,10 @@
             (!pl.locked ? '<div style="text-align:center;margin-top:12px"><button type="button" class="btn btn-emerald" data-sact="submit-multi">X\u00e1c nh\u1eadn \u0111\u00e1p \u00e1n</button></div>' : '') +
           '</div>';
         }
-        if (qt === "SHORT_ANSWER" || qt === "ORDERING" || qt === "ESSAY") {
+        if (qt==="ORDERING") {
+          return orderControls(q,pl.order || [],pl.locked) + (pl.locked ? "" : '<button class="btn btn-primary" data-sact="submit-multi">Xác nhận thứ tự</button>');
+        }
+        if (qt === "SHORT_ANSWER" || qt === "ESSAY") {
           const isEssay = qt === "ESSAY";
           return '<div class="panel" style="padding:14px">' +
             (isEssay
@@ -1347,14 +1452,16 @@
         }).join("") + '</div>';
       })();
 
+    if (!pl.locked) h+='<button class="btn btn-outline" data-sact="skip-question">Bỏ trống</button>';
     if (!pl.locked && q.type === "multiple") {
       h += '<div style="text-align:center"><button type="button" class="btn btn-emerald" data-sact="submit-multi"' + (pl.selected.length === 0 ? " disabled" : "") + '>X\u00e1c nh\u1eadn \u0111\u00e1p \u00e1n (Enter)</button></div>';
     }
     if (pl.locked) {
-      if (showRW) {
+      if (pl.result.status==="pending") h+='<div role="status">Chờ chấm • Đã ghi câu trả lời</div>';
+      else if (showRW) {
         h += '<div class="feedback ' + (pl.lastOk ? "ok" : "bad") + '" style="text-align:center">' + (pl.lastOk ? "🎉 Ch\u00ednh x\u00e1c!" : "❌ Ch\u01b0a ch\u00ednh x\u00e1c!") + '</div>';
       }
-      if (lb.showExplain && q.explanation) {
+      if (showFull && lb.showExplain && q.explanation) {
         h += '<div class="explain-box rich-text"><strong>Gi\u1ea3i th\u00edch:</strong> ' + U().renderRich(q.explanation) + '</div>';
       }
       h += '<div style="text-align:center"><button type="button" class="btn btn-primary" data-sact="next-q">C\u00e2u ti\u1ebfp theo → (Enter)</button></div>';
@@ -1368,14 +1475,15 @@
     const pl = sState.play;
     if (!pl) { sState.screen = "home"; renderHome(root); return; }
     const total = pl.records.length || 1;
-    const acc = Math.round((pl.correctCount / total) * 100);
+    const acc = Math.round((pl.correctCount / Math.max(1,total-pl.totals.pending)) * 100);
     const avgSec = (pl.totalTimeMs / Math.max(1, pl.records.length) / 1000).toFixed(1);
-    const wrongCount = pl.records.filter(function (r) { return !r.ok; }).length;
+    const wrongCount = pl.records.filter(function (r) { return !r.ok && r.result.status!=="pending"; }).length;
 
     const sm = pl.sessionMeta;
     const hasNextSess = sm && sm.idx < sm.totalSessions;
     let h = '<div class="panel" style="max-width:920px;margin:0 auto">' +
       '<div style="text-align:center;margin-bottom:18px"><h2>🏆 T\u1ed5ng k\u1ebft Quiz – ' + U().esc(sState.quiz ? sState.quiz.title : "") + (sm ? (' <span class="badge">Phi\u00ean ' + sm.idx + "/" + sm.totalSessions + '</span>') : "") + '</h2></div>' +
+      '<p id="academicScore" role="status">' + (pl.totals.pending ? "Chờ chấm " + pl.totals.pending + (pl.totals.max!=="0" ? " • Tạm tính " + pl.totals.earned + "/" + pl.totals.max : "") : "Điểm học tập " + pl.totals.score + "/10") + '</p>' +
       '<div class="kpi-grid">' +
         '<div class="kpi-card"><span class="kpi-label">\u0110\u1ed9 ch\u00ednh x\u00e1c</span><span class="kpi-value" style="color:var(--emerald)">' + acc + '%</span></div>' +
         '<div class="kpi-card"><span class="kpi-label">T\u1ed5ng \u0111i\u1ec3m</span><span class="kpi-value">' + pl.score + '</span></div>' +
@@ -1390,17 +1498,17 @@
         '<button type="button" class="btn btn-outline" data-sact="back-editor">✏️ Quay l\u1ea1i Editor</button>' +
       '</div>';
 
-    if (sState.lobby.allowReview) {
+    if (sState.lobby.allowReview && sState.lobby.showAnswer==="full") {
       h += '<h3>Xem l\u1ea1i chi ti\u1ebft t\u1eebng c\u00e2u</h3><div class="list">' + pl.records.map(function (rec, idx) {
         const q = rec.q;
-        const userAns = rec.selected.length ? rec.selected.map(function (i) { return U().LETTERS.charAt(i) + ". " + q.options[i]; }).join(" | ") : "Ch\u01b0a tr\u1ea3 l\u1eddi";
-        const corrAns = q.correct.map(function (i) { return U().LETTERS.charAt(i) + ". " + q.options[i]; }).join(" | ");
+        const userAns = rec.skipped ? "Bỏ trống" : q.qType!=="MCQ" ? JSON.stringify(rec.answer) : rec.selected.length ? rec.selected.map(function (i) { return U().LETTERS.charAt(i) + ". " + q.options[i]; }).join(" | ") : "Ch\u01b0a tr\u1ea3 l\u1eddi";
+        const corrAns = q.qType!=="MCQ" ? (q.answerText || (q.qType==="TF_GROUP"?JSON.stringify(q.tfAnswers):q.order?.map(id=>q.options[q.optionIds.indexOf(id)]).join(" → ")) || "Chờ chấm") : q.correct.map(function (i) { return U().LETTERS.charAt(i) + ". " + q.options[i]; }).join(" | ");
         return '<div class="deck-row" style="border-left:5px solid ' + (rec.ok ? "var(--emerald)" : "var(--rose)") + '">' +
           '<div class="deck-title-line"><strong class="rich-text">C\u00e2u ' + (idx + 1) + ": " + U().renderRich(q.text) + '</strong>' +
-          '<span class="badge ' + (rec.ok ? "badge-ok" : "badge-bad") + '">' + (rec.redeemed ? "🔥 \u0110\u00e3 c\u1ee9u v\u1edbt" : (rec.ok ? "\u0110\u00fang" : "Sai")) + '</span></div>' +
+          '<span class="badge ' + (rec.ok ? "badge-ok" : "badge-bad") + '">' + (rec.result.status==="pending" ? "Chờ chấm" : rec.skipped ? "Bỏ trống" : rec.result.status==="partial" ? "Một phần" : rec.redeemed ? "🔥 \u0110\u00e3 c\u1ee9u v\u1edbt" : (rec.ok ? "\u0110\u00fang" : "Sai")) + '</span></div>' +
           '<div class="rich-text" style="font-size:.84rem"><strong>B\u1ea1n ch\u1ecdn:</strong> ' + U().renderRich(userAns) + '</div>' +
           '<div class="rich-text" style="font-size:.84rem;color:var(--emerald)"><strong>\u0110\u00e1p \u00e1n \u0111\u00fang:</strong> ' + U().renderRich(corrAns) + '</div>' +
-          (q.explanation ? '<div class="muted rich-text" style="font-size:.82rem"><strong>Gi\u1ea3i th\u00edch:</strong> ' + U().renderRich(q.explanation) + '</div>' : "") +
+          (sState.lobby.showExplain && q.explanation ? '<div class="muted rich-text" style="font-size:.82rem"><strong>Gi\u1ea3i th\u00edch:</strong> ' + U().renderRich(q.explanation) + '</div>' : "") +
         '</div>';
       }).join("") + '</div>';
     }
@@ -1414,6 +1522,14 @@
     const b = e.target.closest ? e.target.closest("[data-sact]") : null;
     if (!b || b.disabled) return;
     const act = b.getAttribute("data-sact");
+    if (sState.screen === "editor" && act!=="save-quiz") readEditorMetaIntoQuiz(sState.quiz);
+    if (act==="draft-json") {
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(sState.quiz,null,2)],{type:"application/json"}));
+      a.download="quiz.json"; a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+      return;
+    }
     if (act === "assign-saved") {
       if (window.UETLms && typeof window.UETLms.openAssignModalForQuiz === "function") {
         window.UETLms.openAssignModalForQuiz(b.getAttribute("data-id"));
@@ -1425,7 +1541,7 @@
       const d = sel ? U().getDeck(sel.value) : null;
       if (!d) return;
       const cloned = cloneDeckToQuiz(d);
-      persistQuizToStudioList(cloned);
+      if (!persistQuizToStudioList(cloned)) return;
       render();
       if (window.UETLms && typeof window.UETLms.openAssignModalForQuiz === "function") {
         window.UETLms.openAssignModalForQuiz(cloned.id);
@@ -1437,7 +1553,7 @@
         U().showToast("H\u00e3y th\u00eam \u00edt nh\u1ea5t 1 c\u00e2u h\u1ecfi tr\u01b0\u1edbc khi giao b\u00e0i.", "warning");
         return;
       }
-      saveCurrentQuiz();
+      if (!saveCurrentQuiz()) return;
       if (window.UETLms && typeof window.UETLms.openAssignModalForQuiz === "function") {
         window.UETLms.openAssignModalForQuiz(sState.quiz.id);
       }
@@ -1449,7 +1565,7 @@
       const shuffler = typeof U().shuffleArray === "function" ? U().shuffleArray : function (a) { return a; };
       const picked = shuffler(sState.quiz.questions.slice()).slice(0, Math.min(cnt, sState.quiz.questions.length));
       const subQuiz = Object.assign({}, sState.quiz, {
-        id: "qz_sub_" + Date.now(),
+        id: "qz_sub_" + crypto.randomUUID(),
         title: sState.quiz.title + " (" + picked.length + " c\u00e2u)",
         questions: picked
       });
@@ -1470,7 +1586,7 @@
       const sel = U().$("stPickDeck");
       const d = sel ? U().getDeck(sel.value) : null;
       if (d) {
-        openFromDeck(d);
+        if (openFromDeck(d)===false) return;
         U().showToast("\u0110\u00e3 m\u1edf \"" + d.title + "\" (" + d.questions.length + " c\u00e2u) v\u00e0 l\u01b0u v\u00e0o Creator Studio!", "success");
       }
     }
@@ -1494,7 +1610,7 @@
       U().showConfirm("X\u00f3a Quiz", "X\u00f3a \u0111\u1ec1 n\u00e0y kh\u1ecfi Creator Studio v\u00e0 Kho \u0111\u1ec1?", function () {
         const allQ = loadQuizzes();
         const target = allQ.find(function (x) { return x && String(x.id) === id; });
-        saveQuizzes(allQ.filter(function (x) { return x && String(x.id) !== id; }));
+        if (!saveQuizzes(allQ.filter(function (x) { return x && String(x.id) !== id; }))) return;
         // Also remove matching copy in KEYS.decks so deleted quizzes do not reappear in "Tạo bài giao mới"
         const curDecks = U().loadArr(U().KEYS.decks);
         const normT = target ? String(target.title || "").trim().toLowerCase() : "";
@@ -1566,11 +1682,15 @@
     }
     else if (act === "add-q") openQuestionBuilder(-1);
     else if (act === "edit-q") openQuestionBuilder(Number(b.getAttribute("data-idx")));
+    else if(act==="move-up"){
+      const i=Number(b.dataset.idx),qs=sState.quiz?.questions;
+      if(qs?.[i] && i>0){[qs[i-1],qs[i]]=[qs[i],qs[i-1]];render();}
+    }
     else if (act === "dup-q") {
       const i = Number(b.getAttribute("data-idx"));
       if (sState.quiz && sState.quiz.questions[i]) {
         const copy = JSON.parse(JSON.stringify(sState.quiz.questions[i]));
-        copy.id = "sq_" + Date.now();
+        copy.id = "sq_" + crypto.randomUUID();
         sState.quiz.questions.splice(i + 1, 0, copy);
         render();
       }
@@ -1595,7 +1715,7 @@
             render();
           } else {
             qz.isPublic = true;
-            saveQuizzes(list);
+            if (!saveQuizzes(list)) return false;
             if (window.UETCloud) await window.UETCloud.openShareModal(qz);
             render();
           }
@@ -1626,13 +1746,26 @@
       pl.tfPick[b.getAttribute("data-tfkey")] = b.getAttribute("data-tfval") === "true";
       render();
     }
+    else if (act === "order-item") {
+      const pl=sState.play;
+      if (!pl || pl.locked) return;
+      pl.order=toggleOrder(pl.order || [], b.dataset.id);
+      render();
+    }
+    else if (act === "skip-question") {
+      const pl=sState.play;
+      if (!pl || pl.locked) return;
+      pl.selected=[]; pl.order=[]; pl.tfPick={}; pl.shortText="";
+      if (U().$("qzShortInput")) U().$("qzShortInput").value="";
+      submitPlayAnswer(false);
+    }
     else if (act === "submit-multi") submitPlayAnswer(false);
     else if (act === "next-q") advancePlayQuestion();
     else if (act === "quit-play") {
       U().showConfirm("Tho\u00e1t Quiz", "B\u1ea1n c\u00f3 ch\u1eafc mu\u1ed1n tho\u00e1t phi\u00ean l\u00e0m b\u00e0i hi\u1ec7n t\u1ea1i?", function () { stopStudioTimer(); sState.screen = "editor"; render(); });
     }
     else if (act === "retry-wrong") {
-      const wrongQs = sState.play ? sState.play.records.filter(function (r) { return !r.ok; }).map(function (r) { return r.q; }) : [];
+      const wrongQs = sState.play ? sState.play.records.filter(function (r) { return !r.ok && r.result.status!=="pending"; }).map(function (r) { return r.q; }) : [];
       if (wrongQs.length) startPlaySession(wrongQs);
     }
     else if (act === "retry-all") startPlaySession();
@@ -1675,7 +1808,7 @@
       t.disabled = true;
       (window.UETCloud && typeof window.UETCloud.updateQuizVisibility === "function"
         ? window.UETCloud.updateQuizVisibility(qz.shareCode || "", wantPublic, qz.id)
-        : Promise.resolve().then(function () { qz.isPublic = wantPublic; saveQuizzes(list); })
+        : Promise.resolve().then(function () { qz.isPublic = wantPublic; if (!saveQuizzes(list)) throw Error("Lưu thất bại"); })
       ).then(function () {
         U().showToast("\u0110\u00e3 c\u1eadp nh\u1eadt \"" + qz.title + "\": " + (wantPublic ? "🌐 Public" : "🔒 Private"), "success");
         render();
@@ -1721,7 +1854,8 @@
     const pl = sState.play;
     const q = pl.questions[pl.idx];
     if (!q) return false;
-    if (/^[1-5]$/.test(e.key) && !pl.locked) {
+    if (e.repeat || e.isComposing || e.keyCode===229 || e.shiftKey) return false;
+    if (q.qType==="MCQ" && /^[1-5]$/.test(e.key) && !pl.locked) {
       const opt = Number(e.key) - 1;
       if (opt < q.options.length) {
         e.preventDefault();

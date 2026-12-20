@@ -18,6 +18,7 @@ scratch/
 server-db.json
 data/db.json
 data/system-keys-store.json
+de-cuong-md/
 *.log
 .DS_Store
 Thumbs.db
