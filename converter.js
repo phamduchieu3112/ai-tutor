@@ -1442,12 +1442,13 @@
     throw new Error("T\u1ec7p .doc \u0111\u1ecbnh d\u1ea1ng nh\u1ecb ph\u00e2n c\u0169 (Word 97-2003) kh\u00f4ng th\u1ec3 \u0111\u1ecdc tr\u1ef1c ti\u1ebfp tr\u00ean tr\u00ecnh duy\u1ec7t. H\u00e3y l\u01b0u l\u1ea1i th\u00e0nh .docx ho\u1eb7c .pdf r\u1ed3i t\u1ea3i l\u00ean.");
   }
 
-  async function extractPdfText(file) {
+  async function extractPdfText(file, signal) {
     await ensurePdfJs();
     const buf = await readFileAsArrayBuffer(file);
     const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
     const rawPageLines = [];
     for (let p = 1; p <= pdf.numPages; p++) {
+      signal?.throwIfAborted();
       const page = await pdf.getPage(p);
       const tc = await page.getTextContent();
       const lines = [];
@@ -1479,11 +1480,11 @@
       : rawPageLines.map(function (ls) { return ls.join("\n"); });
     const text = cleanedPages.join("\n\n").trim();
     const isScanned = text.replace(/\s+/g, "").length < 40;
-    // If scanned PDF, also render pages to optimized JPEG images for Vision streaming (up to 12 pages)
+    // Use every page or fall back to the complete PDF. Never submit a partial scan.
     let pageImages = [];
     if (isScanned) {
-      const maxRenderPages = Math.min(pdf.numPages, 12);
-      for (let p = 1; p <= maxRenderPages; p++) {
+      for (let p = 1; p <= pdf.numPages; p++) {
+        signal?.throwIfAborted();
         try {
           const page = await pdf.getPage(p);
           const vp1 = page.getViewport({ scale: 1 });
@@ -1496,8 +1497,15 @@
           ctx.fillStyle = "#FFFFFF";
           ctx.fillRect(0, 0, cv.width, cv.height);
           await page.render({ canvasContext: ctx, viewport: vp }).promise;
-          pageImages.push({ mimeType: "image/jpeg", data: cv.toDataURL("image/jpeg", 0.84).split(",")[1] || "", page: p });
-        } catch (e) { /* fallback to raw PDF */ }
+          const data = cv.toDataURL("image/jpeg", 0.84).split(",")[1];
+          cv.width = cv.height = 0;
+          page.cleanup?.();
+          if (!data) throw Error("PDF_PAGE_EMPTY");
+          pageImages.push({ mimeType: "image/jpeg", data, page: p });
+        } catch (e) {
+          pageImages = [];
+          break;
+        }
       }
     }
     return { text: text, pages: cleanedPages, pageCount: pdf.numPages, isScanned: isScanned, pageImages: pageImages };
@@ -2745,7 +2753,7 @@
             extractedForCache = await extractLegacyDocText(item.file);
             filePages.push(extractedForCache);
           } else if (item.kind === "pdf") {
-            const pdfRes = await extractPdfText(item.file);
+            const pdfRes = await extractPdfText(item.file, signal);
             if (pdfRes.isScanned && pdfRes.pageImages && pdfRes.pageImages.length > 0) {
               const IMG_BATCH = 2;
               for (let pi = 0; pi < pdfRes.pageImages.length; pi += IMG_BATCH) {
@@ -2795,6 +2803,7 @@
             saveDocCache(fileHash, { fileName: item.name, mimeType: item.file.type || "", parsedText: extractedForCache });
           }
         } catch (docErr) {
+          if (signal.aborted) { stopped = true; break; }
           U().showToast("Kh\u00f4ng th\u1ec3 \u0111\u1ecdc t\u1ec7p \"" + item.name + "\": " + (docErr.message || "T\u1ec7p l\u1ed7i"), "error");
         }
       }

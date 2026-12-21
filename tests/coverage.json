@@ -49,6 +49,7 @@
     "Q05 • cloud révision et conflit"
   ],
   "imports": [
+    "Converter • PDF quét 13 trang giữ cả trang cuối",
     "Q02 • Converter 6 dạng đến Studio, sửa, JSON, nhập lại",
     "Q02 • Markdown 6 dạng đến Studio, sửa, JSON, nhập lại",
     "Q02 • Excel đọc lại, ảnh in, chuyển Studio và xuất tệp",

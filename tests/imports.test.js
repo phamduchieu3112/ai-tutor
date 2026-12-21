@@ -124,3 +124,32 @@ test('Q04 • đề rỗng, đáp án sai, thiếu câu, thiếu ý, kiểu lạ
  assert.deepEqual(await p.evaluate(()=>loadArr(KEYS.decks)),[])
  assert.deepEqual(errors,[])
 })
+
+test('Converter • PDF quét 13 trang giữ cả trang cuối',async t=>{
+ const {ctx,p,errors}=await open(b,s.url,390)
+ t.after(()=>ctx.close())
+ await p.evaluate(()=>{const u=JSON.parse(localStorage[KEYS.auth]);u.credential='teacher';localStorage[KEYS.auth]=JSON.stringify(u)})
+ await p.goto(s.url+'/converter',{waitUntil:'networkidle'})
+ await p.evaluate(()=>{
+   window.pdfjsLib={getDocument:()=>({promise:Promise.resolve({
+     numPages:13,getPage:async n=>({
+       getTextContent:async()=>({items:[]}),getViewport:()=>({width:40,height:40}),
+       render:({canvasContext:c})=>({promise:Promise.resolve(c.fillText(String(n),5,20))})
+     })
+   })})}
+ })
+ let images=0,requests=0
+ await p.route('**/api/ai/proxy',r=>{
+   const req=r.request().postDataJSON()
+   images+=req.contents[0].parts.filter(x=>x.inlineData?.mimeType==='image/jpeg').length
+   const content='### Câu 1 [MCQ]\nMẫu '+(++requests)+'\nA. X\nB. Y\nĐáp án: B\nGiải thích: gợi ý\n'
+   return r.fulfill({contentType:'text/event-stream',headers:{'X-AI-Provider':'openai'},body:'data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: [DONE]\n'})
+ })
+ await p.setInputFiles('#convUnifiedInput',{name:'sample.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n% synthetic fixture\n%%EOF')})
+ await p.waitForSelector('.conv-q-item')
+ await p.click('#convSmartRunBtn')
+ await p.waitForFunction(()=>!document.querySelector('[data-cact=stop-ai]') && UETConverter.getValidQuestions().length>0)
+ assert.equal(images,13)
+ assert.equal(requests,7)
+ assert.deepEqual(errors,[])
+})
