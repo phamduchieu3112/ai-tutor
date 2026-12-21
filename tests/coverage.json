@@ -4,10 +4,12 @@
     "6.1 AI • pipeline thực 300 câu, 60 delta, render, đối chiếu giải thích",
     "6.1 • 20 vòng tab, editor, chơi, thoát và dừng Converter",
     "6.1 AI • tệp hỗn hợp, một đoạn lỗi, sửa tay, retry riêng và lưu kho",
-    "6.1 AI • cache theo nội dung, đuôi khác, đáp án, tài khoản và TTL"
+    "6.1 AI • cache theo nội dung, đuôi khác, đáp án, tài khoản và TTL",
+    "6.1 AI • thiếu Web Crypto chặn gọi mô hình, giữ nhập Markdown cục bộ và Vocab chờ đối chiếu"
   ],
   "api": [
-    "dist, API, restart"
+    "dist, API, restart",
+    "HTTP /api/ai/proxy • phân biệt 400 client, 503 server, không gọi upstream lỗi"
   ],
   "classroom": [
     "Q10–12 • giao, làm, chấm và xem 1366",
@@ -21,6 +23,10 @@
     "6.1 • admin, voucher, đơn, webhook đồng thời và phát lại sau restart"
   ],
   "core": [
+    "AI • hợp đồng tác vụ, Unicode, ảnh và hash",
+    "Prompt • phân biệt lỗi 400 client và 503 server, Web Crypto thiếu",
+    "PromptStore • hợp đồng v1 qua file, KV, Supabase, cache và rollback",
+    "Ôn hôm nay • 100 seed, đồng thời, đảo thứ tự và đổi ngày",
     "RULE-MCQ TF SA ORD ESSAY RESULT ROUND",
     "RULE-SA NUM BLANK",
     "Converter • toàn văn, 60 mảnh, hủy và thử lại 300 câu",
@@ -47,12 +53,15 @@
     "Q05 • cloud révision et conflit"
   ],
   "imports": [
+    "Converter • PDF quét 13 trang giữ cả trang cuối",
     "Q02 • Converter 6 dạng đến Studio, sửa, JSON, nhập lại",
     "Q02 • Markdown 6 dạng đến Studio, sửa, JSON, nhập lại",
     "Q02 • Excel đọc lại, ảnh in, chuyển Studio và xuất tệp",
     "Q04 • đề rỗng, đáp án sai, thiếu câu, thiếu ý, kiểu lạ, ảnh hỏng, giữ kho"
   ],
   "learn": [
+    "Vocab • phản hồi chưa chấm, điểm một phần và bộ nhớ theo tài khoản",
+    "Vocab • .vs-grade-pending tương phản sáng/tối, đa ngôn ngữ, uid cache và 320px",
     "6.1 • Vocab nhập, học, ngày nhuận, merge hai lần và lịch ôn",
     "6.1 • adaptiveReview mặc định tắt, đóng trang, tiếp tục, sao lưu và lịch độc lập",
     "6.1 Q08 • 12/30, cờ, đóng tab, chuyển máy, ôn tiếp và Thi hết hạn"
@@ -65,11 +74,15 @@
     "Q09 Q11 Q12 • ba lượt, first/highest, thời lượng, hạn lớp và tranh chấp"
   ],
   "play": [
+    "Q07 • hủy chuyển trang khi đang nhập IME, giữ và lưu nháp",
     "Q05 Q07 • IME tiếng Việt và Nhật, giữ phím, lưu khi vừa gõ",
     "Q06 Q07 Q09 • phím 1–5 và đối chiếu Studio, ôn, thi, đúng sai trắng một phần",
     "Q08 • bfcache Chrome, hạn câu khi ngủ, đồng hồ duy nhất"
   ],
   "recovery": [
+    "Q10 • lưu ngay một bản khi giao bài, không đồng bộ nhầm tài khoản",
+    "Q10 • phiên LMS refresh object mới, A→B→A, trùng email khác uid, lưu nhanh và thử lại",
+    "Q05 • lịch ôn lỗi không ghi một phần khi bật hoặc tắt",
     "Q05 • hai hồ sơ, máy B sửa offline, conflict 409, giữ cả hai và đồng bộ lại",
     "Q05 Q12 • dry run, replace thiếu trường, lỗi giữa chừng, khôi phục lặp và lịch sử cùng giờ"
   ],
@@ -88,6 +101,7 @@
     "Q01 Q07 Q09 • RULE-BLANK ESSAY MCQ TF ORD"
   ],
   "routes": [
+    "Điều hướng • tab đang chọn và vùng bấm trên màn hình hẹp",
     "6.1 • tải lần đầu, mở lại, mạng chậm, lỗi module, retry và điều hướng nhanh",
     "6.1 • truy cập khách, QR kho, liên kết cũ và mới, từ chối quyền admin",
     "Phase 2 • waterfall JS và gzip đăng nhập lạnh, ấm, không trùng request"

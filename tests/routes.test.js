@@ -86,3 +86,30 @@ test('Phase 2 • waterfall JS và gzip đăng nhập lạnh, ấm, không trùn
  console.log('waterfall',JSON.stringify(perf))
  if(process.env.TUTOR_REPORT)fs.writeFileSync(process.env.TUTOR_REPORT+'/waterfall.json',JSON.stringify(perf,null,2))
 })
+
+test('Điều hướng • tab đang chọn và vùng bấm trên màn hình hẹp',async t=>{
+ const {ctx,p,errors}=await open(b,s.url,390,2)
+ t.after(()=>ctx.close())
+ for(const path of ['/vocab','/creator-studio/gradebook','/converter','/']){
+   await p.goto(s.url+path,{waitUntil:'networkidle'})
+   await p.waitForFunction(()=>window.__aiTutorInitDone)
+   for(const width of [390,320,768]){
+     await p.setViewportSize({width,height:844})
+     await p.waitForFunction(()=>[...document.querySelectorAll('#navTabs .active,.lms-subtab.active,.vs-subnav-btn.active')].every(el=>{
+       const r=el.getBoundingClientRect(),parent=el.parentElement.getBoundingClientRect()
+       return !r.width || (r.left>=parent.left-1 && r.right<=parent.right+1)
+     }))
+     const metrics=await p.evaluate(()=>({
+       helpInHeader:!!document.querySelector('.topbar #supportFab') && getComputedStyle(document.querySelector('#supportFab')).position!=='fixed',
+       overflow:document.documentElement.scrollWidth-innerWidth,
+       small:[...document.querySelectorAll('.pin-btn,.conv-inline-link,.conv-muted-link')].filter(el=>{
+         const r=el.getBoundingClientRect()
+         return r.width>0 && (r.height<24 || r.width<24)
+       }).length
+     }))
+     assert.deepEqual(metrics,{overflow:0,small:0,helpInHeader:true})
+   }
+   if(path==='/vocab')assert.equal(await p.locator('#vsSearch').evaluate(el=>getComputedStyle(el).paddingLeft),'36px')
+ }
+ assert.deepEqual(errors,[])
+})

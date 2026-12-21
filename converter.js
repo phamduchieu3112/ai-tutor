@@ -10,25 +10,17 @@
 
   const _runtimePromptCache = Object.create(null);
   async function fetchRuntimePrompt(taskId, signal) {
-    if (_runtimePromptCache[taskId]) return _runtimePromptCache[taskId];
+    const cached = _runtimePromptCache[taskId];
+    if (cached && Date.now() < cached.expires) return cached.template;
     const res = await fetch("/api/ai/runtime-prompts?task=" + encodeURIComponent(taskId), { method: "GET", cache: "no-store", signal: signal });
     if (!res.ok) throw new Error("RUNTIME_PROMPT_UNAVAILABLE:" + taskId + ":" + res.status);
     const data = await res.json();
     if (!data || !data.ok || typeof data.template !== "string" || !data.template) throw new Error("RUNTIME_PROMPT_INVALID:" + taskId);
-    _runtimePromptCache[taskId] = data.template;
+    if (data.taskId !== taskId || data.packVersion !== "v1") throw Error("PROMPT_VERSION_MISMATCH");
+    await CFG().verifyTemplate(data);
+    _runtimePromptCache[taskId] = { template: data.template, expires: Date.now() + 300000 };
     return data.template;
   }
-  function renderTpl(tpl, vars) {
-    return String(tpl || "").replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (m, k) {
-      return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k] == null ? "" : vars[k]) : m;
-    });
-  }
-  function formatOcrPromptFromConfig(cfg, subject, keepPrefix) {
-    const g = (cfg && cfg.guides && (cfg.guides[subject] || cfg.guides.auto)) || "";
-    const pref = keepPrefix ? cfg.prefixKeep : cfg.prefixDrop;
-    return cfg.header + g + "\n1. " + pref + "\n" + cfg.rule2 + "\n" + cfg.rule3 + "\n" + cfg.rule4;
-  }
-
   const SAMPLE_ROWS = [
     ["T\u00ednh gi\u1edbi h\u1ea1n $L = \\lim_{x \\to 0} \\frac{\\sin 3x}{x}$:", "Multiple Choice", "1", "3", "$\\frac{1}{3}$", "0", "", "2", 30, "", "\u00c1p d\u1ee5ng $\\lim_{u \\to 0} \\frac{\\sin u}{u} = 1$, ta c\u00f3 $L = 3$."],
     ["Choose the word whose underlined part differs from the other three in pronunciation:", "Multiple Choice", "biom<u>a</u>ss", "a<u>c</u>tivity", "effi<u>c</u>ient", "<u>a</u>lthough", "", "1", 30, "", "Ph\u1ea7n g\u1ea1ch ch\u00e2n \u1edf <b>biomass</b> ph\u00e1t \u00e2m kh\u00e1c c\u00e1c ph\u01b0\u01a1ng \u00e1n c\u00f2n l\u1ea1i."],
@@ -1450,12 +1442,13 @@
     throw new Error("T\u1ec7p .doc \u0111\u1ecbnh d\u1ea1ng nh\u1ecb ph\u00e2n c\u0169 (Word 97-2003) kh\u00f4ng th\u1ec3 \u0111\u1ecdc tr\u1ef1c ti\u1ebfp tr\u00ean tr\u00ecnh duy\u1ec7t. H\u00e3y l\u01b0u l\u1ea1i th\u00e0nh .docx ho\u1eb7c .pdf r\u1ed3i t\u1ea3i l\u00ean.");
   }
 
-  async function extractPdfText(file) {
+  async function extractPdfText(file, signal) {
     await ensurePdfJs();
     const buf = await readFileAsArrayBuffer(file);
     const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
     const rawPageLines = [];
     for (let p = 1; p <= pdf.numPages; p++) {
+      signal?.throwIfAborted();
       const page = await pdf.getPage(p);
       const tc = await page.getTextContent();
       const lines = [];
@@ -1487,11 +1480,11 @@
       : rawPageLines.map(function (ls) { return ls.join("\n"); });
     const text = cleanedPages.join("\n\n").trim();
     const isScanned = text.replace(/\s+/g, "").length < 40;
-    // If scanned PDF, also render pages to optimized JPEG images for Vision streaming (up to 12 pages)
+    // Use every page or fall back to the complete PDF. Never submit a partial scan.
     let pageImages = [];
     if (isScanned) {
-      const maxRenderPages = Math.min(pdf.numPages, 12);
-      for (let p = 1; p <= maxRenderPages; p++) {
+      for (let p = 1; p <= pdf.numPages; p++) {
+        signal?.throwIfAborted();
         try {
           const page = await pdf.getPage(p);
           const vp1 = page.getViewport({ scale: 1 });
@@ -1504,8 +1497,15 @@
           ctx.fillStyle = "#FFFFFF";
           ctx.fillRect(0, 0, cv.width, cv.height);
           await page.render({ canvasContext: ctx, viewport: vp }).promise;
-          pageImages.push({ mimeType: "image/jpeg", data: cv.toDataURL("image/jpeg", 0.84).split(",")[1] || "", page: p });
-        } catch (e) { /* fallback to raw PDF */ }
+          const data = cv.toDataURL("image/jpeg", 0.84).split(",")[1];
+          cv.width = cv.height = 0;
+          page.cleanup?.();
+          if (!data) throw Error("PDF_PAGE_EMPTY");
+          pageImages.push({ mimeType: "image/jpeg", data, page: p });
+        } catch (e) {
+          pageImages = [];
+          break;
+        }
       }
     }
     return { text: text, pages: cleanedPages, pageCount: pdf.numPages, isScanned: isScanned, pageImages: pageImages };
@@ -1608,41 +1608,12 @@
 
   async function resolvePayloadForDirectBYOK(payload, signal) {
     if (!payload || !payload.promptTask) return payload;
-    const clone = Object.assign({}, payload);
-    const taskId = payload.promptTask.taskId;
-    const params = payload.promptTask.params || {};
-    const tpl = await fetchRuntimePrompt(taskId, signal);
-    let sysText = "";
-    let userText = "";
-    if (tpl.charAt(0) === "{") {
-      const cfg = JSON.parse(tpl);
-      if (taskId === "converter.ocr_fallback") {
-        sysText = formatOcrPromptFromConfig(cfg, params.subject, params.keepPrefix);
-        if (params.mode === "unstructured") userText = (cfg.unstructuredUserPrefix || "") + String(params.text || "");
-        else if (params.mode === "vision_retry") userText = (params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (cfg.visionRetrySuffix || "");
-        else if (params.mode === "vision_pipeline") userText = (params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (params.subject && params.subject !== "auto" ? ("[SUBJECT=" + params.subject + "] ") : "") + (cfg.visionPipelineSuffix || "");
-      }
-    } else if (taskId === "converter.chunk_user") {
-      userText = renderTpl(tpl, params);
-    } else {
-      sysText = tpl;
-    }
-    if (sysText) clone.systemInstruction = { parts: [{ text: sysText }] };
-    if (userText) {
-      const origContents = Array.isArray(payload.contents) ? payload.contents : [];
-      if (origContents.length > 0 && Array.isArray(origContents[0].parts)) {
-        const rest = origContents[0].parts.filter(function (pt) { return pt && !pt.isPromptPlaceholder; });
-        clone.contents = [{ role: origContents[0].role || "user", parts: [{ text: userText }].concat(rest) }].concat(origContents.slice(1));
-      } else {
-        clone.contents = [{ role: "user", parts: [{ text: userText }] }];
-      }
-    }
-    delete clone.promptTask;
-    return clone;
+    const template = await fetchRuntimePrompt(payload.promptTask.taskId, signal);
+    return CFG().withTask(payload, template);
   }
 
   function convertGeminiPayloadToOpenAI(rawModel, payload, schemaHintCfg) {
-    const sysText = (payload && payload.systemInstruction && payload.systemInstruction.parts && payload.systemInstruction.parts[0] && payload.systemInstruction.parts[0].text) || "";
+    const sysText = CFG().systemText(payload);
     const schema = payload && payload.generationConfig && payload.generationConfig.responseSchema;
     let schemaHint = "";
     if (schema && schema.properties && schemaHintCfg && schemaHintCfg.base) {
@@ -1751,17 +1722,19 @@
     const res=await request("/api/ai/proxy",{method:"POST",
       headers:{"Content-Type":"application/json",Authorization:"Bearer "+idToken},body:bodyStr});
 
-    if (!res.ok) {
-      const errBody = await res.json().catch(function () { return {}; });
-      const msg = (errBody && errBody.error && errBody.error.message) || errBody.error || ("HTTP " + res.status);
-      if (res.status === 401) {
-        throw new Error("Phi\u00ean \u0111\u0103ng nh\u1eadp Google \u0111\u00e3 h\u1ebft h\u1ea1n ho\u1eb7c kh\u00f4ng h\u1ee3p l\u1ec7. H\u00e3y \u0111\u0103ng nh\u1eadp l\u1ea1i ho\u1eb7c d\u00f9ng API Key c\u00e1 nh\u00e2n. (" + msg + ")");
+      if (!res.ok) {
+        const errBody = await res.json().catch(function () { return {}; });
+        const msg = (errBody && errBody.error && errBody.error.message) || errBody.error || ("HTTP " + res.status);
+        if (res.status === 401) {
+          throw new Error("Phi\u00ean \u0111\u0103ng nh\u1eadp Google \u0111\u00e3 h\u1ebft h\u1ea1n ho\u1eb7c kh\u00f4ng h\u1ee3p l\u1ec7. H\u00e3y \u0111\u0103ng nh\u1eadp l\u1ea1i ho\u1eb7c d\u00f9ng API Key c\u00e1 nh\u00e2n. (" + msg + ")");
+        }
+        if (res.status === 429) {
+          throw new Error("System Key Pool \u0111\u00e3 ch\u1ea1m gi\u1edbi h\u1ea1n d\u00f9ng chung ho\u1eb7c quota t\u1ea1m th\u1eddi. H\u00e3y th\u00eam API Key c\u00e1 nh\u00e2n mi\u1ec5n ph\u00ed \u0111\u1ec3 d\u00f9ng kh\u00f4ng gi\u1edbi h\u1ea1n! (" + msg + ")");
+        }
+        const err = new Error(formatFriendlyGeminiError(msg));
+        if (errBody && errBody.code) err.code = errBody.code;
+        throw err;
       }
-      if (res.status === 429) {
-        throw new Error("System Key Pool \u0111\u00e3 ch\u1ea1m gi\u1edbi h\u1ea1n d\u00f9ng chung ho\u1eb7c quota t\u1ea1m th\u1eddi. H\u00e3y th\u00eam API Key c\u00e1 nh\u00e2n mi\u1ec5n ph\u00ed \u0111\u1ec3 d\u00f9ng kh\u00f4ng gi\u1edbi h\u1ea1n! (" + msg + ")");
-      }
-      throw new Error(formatFriendlyGeminiError(msg));
-    }
 
     const fbProvider = res.headers.get("X-AI-Fallback-Provider") || "";
     const fbModel = res.headers.get("X-AI-Fallback-Model") || "";
@@ -1817,7 +1790,8 @@
       const effectivePayload = await resolvePayloadForDirectBYOK(payload, signal);
       let schemaHintCfg = null;
       if (!isGemini && effectivePayload && effectivePayload.generationConfig && effectivePayload.generationConfig.responseSchema) {
-        try { schemaHintCfg = JSON.parse(await fetchRuntimePrompt("converter.schema_hint", signal)); } catch (e) { schemaHintCfg = null; }
+        schemaHintCfg = JSON.parse(await fetchRuntimePrompt("converter.schema_hint", signal));
+        if (!schemaHintCfg?.base) throw Error("PROMPT_SCHEMA_MISSING");
       }
       const reqBodyObj = isGemini ? effectivePayload : convertGeminiPayloadToOpenAI(cand.rawModel, effectivePayload, schemaHintCfg);
 
@@ -1940,10 +1914,6 @@
       } else {
         reqBodyObj = convertGeminiPayloadToOpenAI(cand.rawModel, effectivePayload, null);
         delete reqBodyObj.response_format;
-        // Strip JSON-only schema hint injected by convertGeminiPayloadToOpenAI when streaming Markdown
-        if (reqBodyObj.messages && reqBodyObj.messages[0] && reqBodyObj.messages[0].role === "system") {
-          reqBodyObj.messages[0].content = (effectivePayload.systemInstruction && effectivePayload.systemInstruction.parts && effectivePayload.systemInstruction.parts[0] && effectivePayload.systemInstruction.parts[0].text) || "";
-        }
         reqBodyObj.stream = true;
       }
       try {
@@ -1960,7 +1930,7 @@
         lastErrorMsg = (errBody && errBody.error && errBody.error.message) || ("HTTP " + res.status);
         if (![401,403,404,429,502,503,504].includes(res.status)) break;
       } catch (e) {
-        if (firstTokenRecorded || signal.aborted || e?.name==="AbortError") throw e;
+        if (firstTokenRecorded || signal.aborted || e?.name==="AbortError" || e?.code==="PROMPT_VERIFY_UNAVAILABLE") throw e;
         lastErrorMsg = (e && e.message) || "Network error";
       }
     }
@@ -2355,15 +2325,6 @@
       cState.busy = false;
       renderConverter();
     }
-  }
-
-  function ocrPrompt(subject, keepPrefix) {
-    if (D() && D().MASTER_SYSTEM_PROMPT) return D().MASTER_SYSTEM_PROMPT;
-    const cached = _runtimePromptCache["converter.ocr_fallback"];
-    if (cached) {
-      try { return formatOcrPromptFromConfig(JSON.parse(cached), subject, keepPrefix); } catch (e) { /* ignore */ }
-    }
-    return "";
   }
 
   const QUESTION_LIST_SCHEMA = {
@@ -2794,7 +2755,7 @@
             extractedForCache = await extractLegacyDocText(item.file);
             filePages.push(extractedForCache);
           } else if (item.kind === "pdf") {
-            const pdfRes = await extractPdfText(item.file);
+            const pdfRes = await extractPdfText(item.file, signal);
             if (pdfRes.isScanned && pdfRes.pageImages && pdfRes.pageImages.length > 0) {
               const IMG_BATCH = 2;
               for (let pi = 0; pi < pdfRes.pageImages.length; pi += IMG_BATCH) {
@@ -2844,6 +2805,7 @@
             saveDocCache(fileHash, { fileName: item.name, mimeType: item.file.type || "", parsedText: extractedForCache });
           }
         } catch (docErr) {
+          if (signal.aborted) { stopped = true; break; }
           U().showToast("Kh\u00f4ng th\u1ec3 \u0111\u1ecdc t\u1ec7p \"" + item.name + "\": " + (docErr.message || "T\u1ec7p l\u1ed7i"), "error");
         }
       }
@@ -3553,9 +3515,9 @@
     const hasLoadedData = cState.questions.length > 0 || !!cState.studyNoteMarkdown || cState.chunkStates.length > 0;
     const showHeroUpload = !hasLoadedData || cState.uploadExpanded;
 
-    let h = '<div class="conv-shell">';
+    let h = '';
 
-    // 1. Ultra-Slim Dismissible API Status Bar (max-height 38px, persisted in localStorage)
+    // 1. Dismissible API status, wrapped for small screens
     if (!hasPersonal && !cState.disclaimerDismissed) {
       h += '<div class="conv-slim-banner" id="sysDisclaimerBanner" role="status">' +
         '<div class="conv-slim-banner-main">' +
@@ -3630,11 +3592,11 @@
               ? '<img src="' + item.url + '" alt="">'
               : '<div class="conv-file-icon" aria-hidden="true">' + meta.icon + '</div>';
             return '<div class="conv-q-item">' + thumb +
-              '<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + U().esc(item.name) + '</div>' +
+              '<div style="flex:1;min-width:0"><div style="font-weight:600;overflow-wrap:anywhere">' + U().esc(item.name) + '</div>' +
                 '<span class="muted">' + Math.max(1, Math.round(item.size / 1024)) + ' KB' + (item.width ? (" \u00b7 " + item.width + "\u00d7" + item.height) : "") + '</span>' +
                 '<span class="conv-file-badge">' + meta.badge + '</span>' +
               '</div>' +
-              '<button type="button" class="btn conv-btn-ghost btn-sm" data-cact="del-file" data-idx="' + idx + '"' + (cState.busy ? " disabled" : "") + '>\u2715</button></div>';
+              '<button type="button" class="btn conv-btn-ghost btn-sm" data-cact="del-file" aria-label="Bỏ tệp ' + U().esc(item.name) + '" data-idx="' + idx + '"' + (cState.busy ? " disabled" : "") + '>\u2715</button></div>';
           }).join("") + '</div>';
       }
 
@@ -3918,8 +3880,15 @@
       '</div>';
     }
 
-    h += '</div>';
-    root.innerHTML = h;
+    // Keep the shell mounted across progress and cancel events. A pending
+    // browser event on one section must not retain the other sections.
+    let shell = root.querySelector(':scope > .conv-shell');
+    if (!shell) {
+      shell = document.createElement('div');
+      shell.className = 'conv-shell';
+      root.replaceChildren(shell);
+    }
+    shell.innerHTML = h;
 
     if (!cState.mounted) {
       cState.mounted = true;

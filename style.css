@@ -93,7 +93,7 @@ button, input, select, textarea { font-family: inherit; }
   background: var(--surface); border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.15rem; white-space: nowrap; }
-.nav-tabs { display: flex; align-items: stretch; gap: 2px; flex: 1; justify-content: center; align-self: stretch; overflow-x: auto; scrollbar-width: none; }
+.nav-tabs { display: flex; align-items: stretch; gap: 2px; flex: 1; justify-content: safe center; align-self: stretch; overflow-x: auto; scrollbar-width: none; }
 .nav-tabs::-webkit-scrollbar { display: none; }
 .nav-tab {
   position: relative; background: none; border: none; border-bottom: 2px solid transparent;
@@ -249,7 +249,15 @@ button, input, select, textarea { font-family: inherit; }
 .deck-row.pinned { border-color: var(--amber); }
 .deck-title-line { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .deck-title { font-weight: 700; word-break: break-word; }
-.pin-btn { background: none; border: none; cursor: pointer; font-size: 1.05rem; opacity: .4; padding: 0 4px; }
+.pin-btn { flex: 0 0 44px; min-height: 44px; background: none; border: none; border-radius: 10px; cursor: pointer; font-size: 1.05rem; opacity: .75; padding: 0 4px; }
+.pin-btn:hover, .pin-btn:focus-visible { background: var(--brand-soft); }
+#noticeBanner[hidden] { display: none; }
+.toast-container .toast:not(:has(button)) { pointer-events: none; }
+.toast-container:not(:has(button)) { pointer-events: none; }
+@media (max-width: 820px) {
+  .lms-subnav[role="tablist"] { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .lms-subnav .lms-subtab { white-space: normal; justify-content: center; padding: 6px; min-height: 44px; font-size: .82rem; overflow-wrap: anywhere; }
+}
 .pin-btn.on { opacity: 1; }
 .deck-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: .8rem; }
 .mini-bar { width: 80px; height: 6px; background: var(--border); border-radius: 999px; overflow: hidden; }
@@ -260,6 +268,22 @@ button, input, select, textarea { font-family: inherit; }
 [data-theme="dark"] .badge-warn { color: #FDE68A; }
 .badge-bad { background: var(--rose-soft); color: var(--rose); }
 .deck-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+/* The picker uses the available width without stretching a single deck. */
+#studyPicker, #flashPicker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+  gap: 14px;
+}
+#studyPicker .empty-state, #flashPicker .empty-state { grid-column: 1 / -1; }
+:is(#studyPicker, #flashPicker) .deck-row { padding: 16px; gap: 12px; }
+:is(#studyPicker, #flashPicker) .deck-actions { margin-top: auto; }
+:is(#studyPicker, #flashPicker) .deck-actions > .btn { min-height: 44px; }
+#flashPicker .deck-actions > .btn:only-child { grid-column: 1 / -1; }
+#navTabs .nav-tab { min-height: 44px; flex-shrink: 0; }
+[data-theme="dark"] #navTabs .nav-tab.active { color: #c7d2fe; border-bottom-color: #a5b4fc; }
+:is(#studyPicker, #flashPicker) .deck-sub { color: var(--text-primary); }
+[data-theme="dark"] :is(#studyPicker, #flashPicker) .badge { color: #c7d2fe; }
+
 .hist-row { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; background: var(--bg2); font-size: .85rem; }
 .hist-score { font-weight: 800; color: var(--emerald); }
 .hist-date { color: var(--muted); font-size: .76rem; }
@@ -654,14 +678,17 @@ button, input, select, textarea { font-family: inherit; }
 .quick-join-bar > div:first-child { display: flex; flex-direction: column; gap: 2px; }
 .login-share-box { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); }
 
-/* Floating Support Chat Button (?) */
-.support-fab {
-  position: fixed; left: 16px; bottom: 16px; z-index: 90;
-  width: 44px; height: 44px; border-radius: 50%; background: var(--brand); color: #fff;
-  text-decoration: none; font-weight: 800; font-size: 1.2rem; box-shadow: 0 6px 18px rgba(83, 71, 205, .35);
-  display: inline-flex; align-items: center; justify-content: center; transition: transform .15s, opacity .15s;
+/* Keep support within the header, clear of page actions. */
+.support-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  font-size: 1rem;
+  text-decoration: none;
 }
-.support-fab:hover { transform: scale(1.08); }
+.support-link:hover { color: var(--brand); border-color: currentColor; }
 
 /* Mobile (< 1024px) Responsive Overrides */
 @media (max-width: 1024px) {
@@ -677,7 +704,6 @@ button, input, select, textarea { font-family: inherit; }
   .qz-streak { font-size: .8rem; padding: 3px 8px; white-space: nowrap; }
   .qz-tiles { grid-template-columns: 1fr !important; gap: 10px; }
   .qz-tile { padding: 15px 14px; }
-  .support-fab { width: 34px; height: 34px; font-size: .95rem; left: 10px; bottom: 10px; opacity: .78; }
   .page { padding-bottom: 72px; }
 }
 
@@ -856,7 +882,7 @@ button, input, select, textarea { font-family: inherit; }
 @media print {
   @page { size: A4; margin: 15mm; }
   html, body { background: #ffffff !important; color: #0f172a !important; font-size: 10.5pt; line-height: 1.45; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .no-print, .topbar, .notice-banner, .modal-overlay, .toast-container, .support-fab, .mobile-drawer, .drawer-backdrop, main, #loginView, #appShell { display: none !important; }
+  .no-print, .topbar, .notice-banner, .modal-overlay, .toast-container, .mobile-drawer, .drawer-backdrop, main, #loginView, #appShell { display: none !important; }
   .print-only { display: block !important; background: #ffffff !important; color: #0f172a !important; }
   .print-doc { color: #0f172a !important; background: #ffffff !important; font-family: "Plus Jakarta Sans", Arial, sans-serif; }
   .a4-q-card, .print-q, .ws-q { break-inside: avoid !important; page-break-inside: avoid !important; }
@@ -1812,6 +1838,7 @@ button, input, select, textarea { font-family: inherit; }
   .topbar-left { gap: 6px; min-width: 0; }
   .brand-name { font-size: 1rem; }
   .brand .emblem { width: 28px; height: 28px; }
+  @media (max-width: 359px) { .brand .emblem { display: none; } }
   .top-right { gap: 6px; margin-left: auto; }
   .nav-tabs:not(.hidden) {
     display: flex !important;
@@ -2017,18 +2044,6 @@ button, input, select, textarea { font-family: inherit; }
   .a4-qr-box { align-self: center; }
   .a4-meta-grid, .a4-opts { grid-template-columns: 1fr !important; }
   .a4-kpi-grid { grid-template-columns: repeat(2, 1fr) !important; }
-
-  /* 8. Compact Floating Help Button (Bottom-Right, Safe-Area Aware) */
-  .support-fab {
-    width: 38px !important;
-    height: 38px !important;
-    font-size: 1rem !important;
-    right: 12px !important;
-    left: auto !important;
-    bottom: calc(14px + env(safe-area-inset-bottom)) !important;
-    opacity: .88;
-    box-shadow: 0 4px 12px rgba(83, 71, 205, .28) !important;
-  }
 }
 
 
@@ -2045,7 +2060,6 @@ button, input, select, textarea { font-family: inherit; }
   justify-content: space-between;
   gap: 10px;
   min-height: 34px;
-  max-height: 38px;
   padding: 0 12px;
   margin-bottom: 14px;
   border-radius: 10px;
@@ -2071,16 +2085,18 @@ button, input, select, textarea { font-family: inherit; }
   flex-shrink: 0;
 }
 .conv-slim-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .conv-slim-links {
   display: inline-flex;
+  max-width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
+.conv-inline-link, .conv-muted-link { min-height: 44px; }
 .conv-inline-link {
   background: none;
   border: none;
@@ -2405,7 +2421,8 @@ button, input, select, textarea { font-family: inherit; }
   }
   .notice-banner-main { white-space: normal; }
   .conv-slim-banner { max-height: none; padding: 6px 10px; }
-  .conv-slim-banner-main { white-space: normal; flex-wrap: wrap; row-gap: 4px; }
+  .conv-slim-banner-main { display: grid; grid-template-columns: 7px minmax(0,1fr); white-space: normal; row-gap: 0; }
+  .conv-slim-links { grid-column: 2; }
   .conv-hero-card { margin: 8px auto 16px; padding: 16px; border-radius: 12px; }
   .conv-hero-cta-row { flex-direction: column; align-items: stretch; }
   .conv-hero-cta-row .btn { width: 100%; justify-content: center; }

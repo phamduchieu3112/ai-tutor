@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
   <link rel="stylesheet" href="/vocab.css?v=20261123a" />
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="/ai-providers-config.js"></script>
   <script defer src="/quiz-core.js"></script>
   <script defer src="/digitizer-engine.js?v=20261123b"></script>
   <script defer src="/vocab.js?v=20261123a"></script>
@@ -925,13 +926,19 @@
       /* ======================== GEMINI API ENGINE ======================== */
       let _converterHtmlPromptCfg = null;
       async function loadConverterHtmlPromptCfg(signal) {
-        if (_converterHtmlPromptCfg) return _converterHtmlPromptCfg;
+        if (_converterHtmlPromptCfg && Date.now() < _converterHtmlPromptCfg.expires) return _converterHtmlPromptCfg.config;
         const res = await fetch('/api/ai/runtime-prompts?task=converter_html.ocr_and_solve', { method: 'GET', cache: 'no-store', signal });
         if (!res.ok) throw new Error('C\u1ea5u h\u00ecnh prompt h\u1ec7 th\u1ed1ng ch\u01b0a s\u1eb5n s\u00e0ng (HTTP ' + res.status + '). H\u00e3y d\u00f9ng trang /converter (Master Prompt Fallback 0 Token).');
         const data = await res.json();
         if (!data || !data.ok || !data.template) throw new Error('C\u1ea5u h\u00ecnh prompt kh\u00f4ng h\u1ee3p l\u1ec7.');
-        _converterHtmlPromptCfg = JSON.parse(data.template);
-        return _converterHtmlPromptCfg;
+        if (data.taskId !== "converter_html.ocr_and_solve" || data.packVersion !== "v1") throw Error("PROMPT_VERSION_MISMATCH");
+        await window.AI_PROVIDERS_CONFIG.verifyTemplate(data);
+        const config = JSON.parse(data.template);
+        for (const mode of ["solve", "ocr"]) {
+          for (const keepPrefix of [true,false]) window.AI_PROVIDERS_CONFIG.renderTask(data.taskId, data.template, { mode, keepPrefix });
+        }
+        _converterHtmlPromptCfg = { config, expires: Date.now() + 300000 };
+        return config;
       }
       function buildOcrSystemPromptFromCfg(cfg, subject, keepPrefix) {
         if (window.AIDigitizer && window.AIDigitizer.MASTER_SYSTEM_PROMPT) {

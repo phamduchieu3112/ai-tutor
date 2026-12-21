@@ -1,4 +1,6 @@
-# Nâng cấp AI Tutor • CHẶN PHÁT HÀNH
+# Nhật ký nâng cấp AI Tutor
+
+Các mốc bên dưới ghi nhận từng lần kiểm thử. Tệp bằng chứng trong máy thử được giữ riêng. Xem [quy tắc chấm](GRADING_RULES.md) và chạy `npm run verify:release` với Node 24, npm 11, Chrome và cache npm đã cài đủ theo lockfile để kiểm tra bản hiện tại.
 HEAD 3ecf9c3f955e0a2f8a98bc874aad95ff15a9a75a. Git sạch phần tracked. Có sẵn 3 Markdown ở gốc, docs/review và de-cuong-md chưa theo dõi, giữ nguyên. Không đưa tài liệu cá nhân vào bản sao.
 Mốc D7 tại %LOCALAPPDATA%/AITutor-checkpoints/3ecf9c3-20261220/initial. So hashes.txt trước/sau bằng Compare-Object, chỉ phục hồi từng tệp khớp hash sau sửa, giữ riêng mọi thay đổi mới và tệp mới trước khi quay lui.
 Node 24.22.0, npm 11.19.1, Playwright dev để tự động hóa Chrome, không tăng bundle. Thao tác UI 5 s, tải trang 15 s, HTTP 15 s, AI mock 52 s. Hết hạn báo lỗi, dừng thao tác, thử lại thủ công cùng dữ liệu.
@@ -31,7 +33,7 @@ Mốc D7 trong %LOCALAPPDATA%/AITutor-checkpoints/3ecf9c3-20261220 theo thứ t�
 
 ### Kết luận bản 9f944cbb
 
-Hai lượt 32/32, 100 seed, 20 hành trình tạo tay, 2 nhập JSON và 2 lớp học. verify:release trả 1. Báo cáo [QA](QA.md), [chi tiết](QUIZ_ACCEPTANCE.md), [thời gian](BENCHMARKS.md), [cách lặp trên Firefox và WebKit](EXTRA_CHECKS.md). Ứng dụng cục bộ có đường /demo, chỉ dùng dữ liệu mẫu. Quyền triển khai giữ nguyên.
+Hai lượt 32/32, 100 seed, 20 hành trình tạo tay, 2 nhập JSON và 2 lớp học. verify:release trả 1. Báo cáo QA (tệp cục bộ `QA.md`), chi tiết (tệp cục bộ `QUIZ_ACCEPTANCE.md`), thời gian (tệp cục bộ `BENCHMARKS.md`), cách lặp trên Firefox và WebKit (tệp cục bộ `EXTRA_CHECKS.md`). Ứng dụng cục bộ có đường /demo, chỉ dùng dữ liệu mẫu. Quyền triển khai giữ nguyên.
  
 ## Đợt tiếp tục sau 9f944cbb
  
@@ -39,11 +41,11 @@ Mốc continuation-1 đối chiếu bản trước, Q05 hai hồ sơ, Q10–12 m
 
 ## Cổng 0d và mốc tải trang
 
-Ngày 20/12/2026. Bản tại continuation-2 đạt verify:release với hai lượt sạch 53/53, stress 100 seed và 20 vòng tạo tay, hai ca nhập và ba ca giao nhận qua HTTP, trình điều khiển file một tiến trình. Xem [nhật ký](evidence/phase0d/run.json). Sau mốc này, dùng bản sao tạm chỉ gồm mã đã băm để thử nạp theo route, kiểm tra song song và tích hợp về workspace sau khi kiểm tra lại 68 hash. Không có thay đổi người dùng trong tập tệp đó. Checkpoint continuation-3 bổ sung bốn test. Chạy lại cổng đầy đủ sau thay đổi.
+Ngày 20/12/2026. Bản tại continuation-2 đạt verify:release với hai lượt sạch 53/53, stress 100 seed và 20 vòng tạo tay, hai ca nhập và ba ca giao nhận qua HTTP, trình điều khiển file một tiến trình. Xem nhật ký (tệp cục bộ `evidence/phase0d/run.json`). Sau mốc này, dùng bản sao tạm chỉ gồm mã đã băm để thử nạp theo route, kiểm tra song song và tích hợp về workspace sau khi kiểm tra lại 68 hash. Không có thay đổi người dùng trong tập tệp đó. Checkpoint continuation-3 bổ sung bốn test. Chạy lại cổng đầy đủ sau thay đổi.
 
 ## Kiểm tra continuation-4
 
-Bản 137bbd9d thất bại ở cả hai lượt và stress do nháp có thể bị hủy khi đang nộp. Đã giữ kết quả cũ, bổ sung đối chứng, sửa luồng nộp và đưa cả ca nhanh và ca trễ vào cổng. Xem T12 trong [sổ lỗi](BUGS.md). Chạy lại từ đầu trên d642d6c37ecb.
+Bản 137bbd9d thất bại ở cả hai lượt và stress do nháp có thể bị hủy khi đang nộp. Đã giữ kết quả cũ, bổ sung đối chứng, sửa luồng nộp và đưa cả ca nhanh và ca trễ vào cổng. Xem T12 trong sổ lỗi (tệp cục bộ `BUGS.md`). Chạy lại từ đầu trên d642d6c37ecb.
 
 ## Nghiệm thu v2.0.0 + Chuẩn hóa Prompt (`20/12/2026`)
 

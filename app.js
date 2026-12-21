@@ -117,7 +117,7 @@ const PRICING_FEATURES = {
   unranked: [
     "L\u01b0u t\u1ed1i \u0111a 3 b\u1ed9 \u0111\u1ec1 trong Kho \u0111\u1ec1, t\u1ed1i \u0111a 50 c\u00e2u/b\u1ed9 \u0111\u1ec1",
     "L\u00e0m b\u00e0i luy\u1ec7n t\u1eadp c\u01a1 b\u1ea3n & xem th\u1ed1ng k\u00ea \u0111i\u1ec3m s\u1ed1",
-    "D\u00f9ng Creator/Quiz Studio c\u01a1 b\u1ea3n (t\u1ea1o & l\u00e0m b\u00e0i)",
+    "D\u00f9ng Creator Studio c\u01a1 b\u1ea3n (t\u1ea1o & l\u00e0m b\u00e0i)",
     "D\u00f9ng AI Converter (t\u1ed1i \u0111a 5 \u1ea3nh/l\u1ea7n, d\u00f9ng Gemini API Key c\u00e1 nh\u00e2n)"
   ],
   bronze: [
@@ -129,7 +129,7 @@ const PRICING_FEATURES = {
   silver: [
     "To\u00e0n b\u1ed9 quy\u1ec1n l\u1ee3i g\u00f3i Bronze",
     "L\u01b0u t\u1ed1i \u0111a 50 b\u1ed9 \u0111\u1ec1, t\u1ed1i \u0111a 500 c\u00e2u/b\u1ed9 \u0111\u1ec1",
-    "M\u1edf kh\u00f3a Creator/Quiz Studio n\u00e2ng cao (Streak, Redemption, th\u1eddi gian t\u1eebng c\u00e2u, \u0111\u1ea3o \u0111\u1ec1)",
+    "M\u1edf kh\u00f3a Creator Studio n\u00e2ng cao (Streak, Redemption, th\u1eddi gian t\u1eebng c\u00e2u, \u0111\u1ea3o \u0111\u1ec1)",
     "H\u1ed7 tr\u1ee3 AI gi\u1ea3i th\u00edch \u0111\u00e1p \u00e1n & Ch\u1ebf \u0111\u1ed9 ki\u1ec3m duy\u1ec7t song song (Split-Screen Review)"
   ],
   gold: [
@@ -148,6 +148,7 @@ const PRICING_FEATURES = {
 
 const state = {
   user: null,
+  sessionGen: 0,
   backendOnline: false,
   tab: "dashboard",
   decks: [],
@@ -282,6 +283,15 @@ function showToast(msg, type, action) {
   const curLang = typeof getLang === "function" ? getLang() : "vi";
   const sp = document.createElement("span");
   sp.textContent = typeof translateString === "function" ? translateString(String(msg || ""), curLang) : msg;
+  if (!action) {
+    const duplicate = Array.from(box.children).find(el =>
+      el.className === t.className && el.childElementCount === 1 && el.textContent === sp.textContent);
+    if (duplicate) {
+      clearTimeout(duplicate.toastTimer);
+      duplicate.toastTimer = setTimeout(() => duplicate.remove(), 4200);
+      return;
+    }
+  }
   t.appendChild(sp);
   if (action && action.label && typeof action.onClick === "function") {
     const btn = document.createElement("button");
@@ -292,7 +302,7 @@ function showToast(msg, type, action) {
     t.appendChild(btn);
   }
   box.appendChild(t);
-  setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, action ? 6500 : 4200);
+  t.toastTimer = setTimeout(() => t.remove(), action ? 6500 : 4200);
 }
 function anyModalOpen() { return !!document.querySelector(".modal-overlay:not(.hidden)"); }
 function openModal(id) {
@@ -747,7 +757,46 @@ function enterGuestShareMode() {
   updateChrome();
 }
 
+function normalizeAuthEmail(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const parts = clean.split("@");
+  if (parts.length === 2 && (parts[1] === "gmail.com" || parts[1] === "googlemail.com")) {
+    return parts[0].replace(/\./g, "") + "@gmail.com";
+  }
+  return clean;
+}
+function getSessionStamp(user) {
+  const u = user === undefined ? state.user : user;
+  if (!u || typeof u !== "object") return null;
+  const uid = String(u.uid || "").trim();
+  const email = normalizeAuthEmail(u.email || "");
+  if (!uid && !email) return null;
+  return { gen: state.sessionGen || 0, uid: uid, email: email };
+}
+function isSameSession(stamp, user) {
+  const u = user === undefined ? state.user : user;
+  if (!stamp || !u || typeof u !== "object") return false;
+  return (state.sessionGen || 0) === stamp.gen &&
+    String(u.uid || "").trim() === stamp.uid &&
+    normalizeAuthEmail(u.email || "") === stamp.email;
+}
+function refreshUserSession(nextUser) {
+  if (!nextUser || typeof nextUser !== "object") return false;
+  const cur = state.user;
+  const samePrincipal = cur &&
+    String(cur.uid || "").trim() === String(nextUser.uid || "").trim() &&
+    normalizeAuthEmail(cur.email || "") === normalizeAuthEmail(nextUser.email || "");
+  if (samePrincipal) {
+    state.user = Object.assign({}, cur, nextUser);
+    saveJSON(KEYS.auth, state.user);
+    return true;
+  }
+  onAuthenticated(nextUser);
+  return false;
+}
+
 function onAuthenticated(user) {
+  state.sessionGen = (state.sessionGen || 0) + 1;
   state.user = user;
   recordLocalUserLogin(user, false);
   renderUserChrome();
@@ -765,6 +814,7 @@ function onAuthenticated(user) {
 }
 
 function logout() {
+  state.sessionGen = (state.sessionGen || 0) + 1;
   Features.cancel();
   window.UETConverter?.cancel();
   stopTimer();
@@ -1083,8 +1133,26 @@ function syncHistory(fullUrl, title, replace) {
   } catch (e) { /* file:// fallback */ }
 }
 
+// Keep the active destination visible without scrolling the document or moving focus.
+function revealActiveTab() {
+  const bar = $("navTabs");
+  const current = bar?.querySelector('[aria-current="page"]');
+  if (!current || !bar.clientWidth || bar.scrollWidth <= bar.clientWidth) return;
+  const box = bar.getBoundingClientRect();
+  const tab = current.getBoundingClientRect();
+  if (tab.left < box.left || tab.right > box.right) {
+    bar.scrollLeft += (tab.left + tab.right - box.left - box.right) / 2;
+  }
+}
 function navigateTo(rawPath, options) {
   const opts = options || {};
+  // Keep the editor and its uncommitted IME text together until Save or Cancel.
+  const question = $("qbModal");
+  if (question && state.tab === "studio") {
+    if (opts.fromPopState) syncHistory(question.dataset.editorUrl, document.title, false);
+    showToast("Hãy lưu hoặc hủy câu hỏi trước khi chuyển trang.", "info");
+    return;
+  }
   closeDropdown();
   closeDrawer();
   const parsed = cleanRoutePath(rawPath);
@@ -1171,11 +1239,14 @@ function navigateTo(rawPath, options) {
     tabs[i].classList.toggle("active", active);
     if (active) tabs[i].setAttribute("aria-current", "page"); else tabs[i].removeAttribute("aria-current");
   }
+  requestAnimationFrame(revealActiveTab);
   const ddItems = document.querySelectorAll(".dd-item[data-dd]");
   for (let i = 0; i < ddItems.length; i++) {
     ddItems[i].classList.toggle("active", ddItems[i].getAttribute("data-dd") === route.tab);
   }
 
+  const notice = $("noticeBanner");
+  if (notice) notice.hidden = !["dashboard","backup"].includes(route.tab);
   if (!opts.skipRender) renderTab();
   if (!opts.initializing && state.user && (route.tab === "pricing" || route.tab === "admin" || route.tab === "dashboard")) {
     syncWithBackend().then(function (changed) {
@@ -1303,12 +1374,12 @@ function renderReview(box) {
       state.session=draft;startTimer();navigateTo("/practice/session");
     };
   }
-  const analytics=AdaptiveReview.describe(events,Date.now());
-  node.insertAdjacentHTML("beforeend",'<p>'+esc(analytics)+'</p>');
+  const review=AdaptiveReview.prepare(events,Date.now());
+  node.insertAdjacentHTML("beforeend",'<p>'+esc(review.summary)+'</p>');
   const pool=state.decks.map(d=>({...d,questions:d.questions.filter(q=>!QuizCore.issue(q)&&QuizCore.kind(q)!=="ESSAY")}));
   function refresh(){
     const now=Date.now();
-    const {due,chosen}=AdaptiveReview.plan(pool,events,now,Number($("dailyMinutes").value),Math.floor(now/86400000));
+    const {due,chosen}=review.plan(pool,now,Number($("dailyMinutes").value),Math.floor(now/86400000));
     $("dailyInfo").textContent=due+" câu đến hạn · "+chosen.length+" câu trong phiên · khoảng "+chosen.length+" phút (ước tính 1 phút/câu)";
     $("dailyReason").innerHTML=chosen.map(({q,card})=>'<li><span translate="no">'+esc(q.text.slice(0,80))+'</span> · '+(!card?"Câu mới":card.stage?"Đã đến lịch":"Cần ôn lại")+'</li>').join("");
     $("dailyGo").disabled=!chosen.length;
@@ -1326,16 +1397,16 @@ function logReview(s,i){
   measureActive();
   const event={id:s.attemptId+"."+i,session:s.attemptId,account:state.user?.email||"guest",deck:q.deckId,
     revision:q.deckRevision??deck?.revision??0,question:q.origId,mode:s.mode,topic:q.topic||deck?.subject||"",
-    at:Date.now(),status:result.status,hits:result.hits,count:result.count,activeMs:s.active?.[i]||0,hint:false,attempt:1+events.filter(x=>x.deck===q.deckId&&x.question===q.origId&&x.revision===(q.deckRevision||0)).length};
-  if(events.some(x=>x.id===event.id))return;
+    at:Date.now(),status:result.status,hits:result.hits,count:result.count,activeMs:s.active?.[i]||0,hint:false,attempt:1+events.filter(x=>x?.deck===q.deckId&&x.question===q.origId&&x.revision===(q.deckRevision||0)).length};
+  if(events.some(x=>x?.id===event.id))return;
   events.push(event);
   if(!saveJSON(adaptiveKey("events"),events,true))return;
   if(s.mode==="adaptive" && Object.keys(s.submitted).length===s.questions.length){
-    const current=events.filter(x=>x.session===s.attemptId);
+    const current=events.filter(x=>x?.session===s.attemptId);
     const dates=[...AdaptiveReview.fold(events).values()].filter(x=>x.session===s.attemptId);
     const next=dates.length?new Date(Math.min(...dates.map(x=>x.due))).toLocaleDateString("vi-VN"):"Giữ lịch trước";
     const correct=current.filter(x=>x.status==="correct").length;
-    const improved=current.filter(x=>x.status==="correct"&&events.some(y=>y.session!==x.session&&y.question===x.question&&y.deck===x.deck&&y.revision===x.revision&&y.status!=="correct")).length;
+    const improved=current.filter(x=>x.status==="correct"&&events.some(y=>y && y.session!==x.session&&y.question===x.question&&y.deck===x.deck&&y.revision===x.revision&&y.status!=="correct")).length;
     s.reviewMessage="Đúng "+correct+"/"+current.length+" · Cải thiện "+improved+" câu · Cần ôn "+(current.length-correct)+" câu · Ôn tiếp "+next;
     showToast(s.reviewMessage,"info");
   }
@@ -1402,7 +1473,7 @@ function deckRowHTML(d, mode, progress, pins) {
   } else {
     actions = '<button type="button" class="btn btn-primary btn-sm" data-action="practice">' + (resume ? "Ti\u1ebfp t\u1ee5c \u00f4n t\u1eadp" : "\u00d4n t\u1eadp") + "</button>" +
       '<button type="button" class="btn btn-primary btn-sm" data-action="exam">' + lockExam + "Thi th\u1eed</button>" +
-      '<button type="button" class="btn btn-outline btn-sm" data-action="studio">Quiz Studio</button>' +
+      '<button type="button" class="btn btn-outline btn-sm" data-action="studio">Creator Studio</button>' +
       (d.kind === "user" ? '<button type="button" class="btn btn-outline btn-sm" data-action="edit-meta" title="Ch\u1ec9nh s\u1eeda t\u00ean, kh\u1ed1i l\u1edbp, m\u00f4n h\u1ecdc">✏️ S\u1eeda th\u00f4ng tin</button>' : "");
     if (mode === "dash") {
       actions += '<button type="button" class="btn btn-outline btn-sm" data-action="flash">L\u1eadt th\u1ebb</button>' +
@@ -1416,7 +1487,7 @@ function deckRowHTML(d, mode, progress, pins) {
   const tax = CURRICULUM_CATALOG ? CURRICULUM_CATALOG.detectTaxonomy(d) : { gradeLevel: "unclassified", gradeLabel: "", subject: "" };
   return '<div class="deck-row' + (pinned ? " pinned" : "") + '" data-deck-id="' + esc(d.id) + '">' +
     '<div class="deck-title-line"><span class="deck-title">' + esc(d.title) + "</span>" +
-    (mode === "dash" ? '<button type="button" class="pin-btn' + (pinned ? " on" : "") + '" data-action="pin" aria-pressed="' + (pinned ? "true" : "false") + '" title="' + (pinned ? "B\u1ecf ghim b\u1ed9 \u0111\u1ec1" : "Ghim b\u1ed9 \u0111\u1ec1 l\u00ean \u0111\u1ea7u") + '">📌</button>' : "") + "</div>" +
+    (mode === "dash" ? '<button type="button" class="pin-btn' + (pinned ? " on" : "") + '" data-action="pin" aria-label="' + (pinned ? "Bỏ ghim " : "Ghim ") + esc(d.title) + '" aria-pressed="' + (pinned ? "true" : "false") + '" title="' + (pinned ? "B\u1ecf ghim b\u1ed9 \u0111\u1ec1" : "Ghim b\u1ed9 \u0111\u1ec1 l\u00ean \u0111\u1ea7u") + '">📌</button>' : "") + "</div>" +
     '<div class="deck-sub">' +
       (tax.gradeLevel && tax.gradeLevel !== "unclassified" ? '<span class="badge tax-badge-grade">' + esc(tax.gradeLabel) + '</span>' : '') +
       (tax.subject ? '<span class="badge tax-badge-subj">' + esc(tax.subject) + '</span>' : '<span class="badge">' + esc(d.tag) + '</span>') +
@@ -1508,7 +1579,7 @@ function renderChart() {
   const btns = document.querySelectorAll(".seg-btn");
   for (let i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i].getAttribute("data-range") === state.chartRange);
   if (items.length === 0) {
-    setHTML("chartBox", '<div class="empty-state">Ch\u01b0a c\u00f3 d\u1eef li\u1ec7u \u0111i\u1ec3m thi trong ' + (days === 7 ? "tu\u1ea7n" : "th\u00e1ng") + " n\u00e0y. H\u00e3y l\u00e0m m\u1ed9t b\u00e0i thi th\u1eed ho\u1eb7c Quiz Studio \u0111\u1ec3 xem bi\u1ec3u \u0111\u1ed3.</div>");
+    setHTML("chartBox", '<div class="empty-state">Ch\u01b0a c\u00f3 d\u1eef li\u1ec7u \u0111i\u1ec3m thi trong ' + (days === 7 ? "tu\u1ea7n" : "th\u00e1ng") + " n\u00e0y. H\u00e3y l\u00e0m m\u1ed9t b\u00e0i thi th\u1eed ho\u1eb7c Creator Studio \u0111\u1ec3 xem bi\u1ec3u \u0111\u1ed3.</div>");
     return;
   }
   const W = 640, H = 250, pl = 36, pr = 12, pt = 24, pb = 40;
@@ -4725,7 +4796,7 @@ window.UET = {
   CURRICULUM: CURRICULUM_CATALOG,
   migrateLegacyQuizzes: migrateLegacyQuizzes,
   getInitialLmsParams: function () { return Object.assign({}, INITIAL_LMS_PARAMS, { consumed: initialLmsConsumed }); },
-  state: state, KEYS: KEYS, XLSX_HEADERS: XLSX_HEADERS, LETTERS: LETTERS, TIERS: TIERS, TIER_ORDER: TIER_ORDER,
+  state: state, getSessionStamp: getSessionStamp, isSameSession: isSameSession, refreshUserSession: refreshUserSession, normalizeAuthEmail: normalizeAuthEmail, KEYS: KEYS, XLSX_HEADERS: XLSX_HEADERS, LETTERS: LETTERS, TIERS: TIERS, TIER_ORDER: TIER_ORDER,
   $: $, esc: esc, renderRich: renderRich, setText: setText, setHTML: setHTML, toggleEl: toggleEl, on: on, clamp: clamp,
   fmtMoney: fmtMoney, fmtDate: fmtDate, fmtDateTime: fmtDateTime,
   storageKey, loadJSON: loadJSON, loadObj: loadObj, loadArr: loadArr, saveJSON: saveJSON, removeKey: removeKey,
@@ -4832,6 +4903,9 @@ function init() {
   on("copyAccBtn", "click", function () { copyText(getPayCfg().accountNo, "s\u1ed1 t\u00e0i kho\u1ea3n"); });
   on("copyMemoBtn", "click", function () { copyText(checkoutMemo(), "n\u1ed9i dung chuy\u1ec3n kho\u1ea3n"); });
 
+  if ($("navTabs") && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(revealActiveTab).observe($("navTabs"));
+  }
   on("navTabs", "click", function (e) {
     const b = e.target.closest ? e.target.closest("[data-tab]") : null;
     if (b) showTab(b.getAttribute("data-tab"));

@@ -175,3 +175,43 @@ test('6.1 AI • cache theo nội dung, đuôi khác, đáp án, tài khoản v�
  await explain(5)
  assert.deepEqual(errors,[])
 })
+
+test('6.1 AI • thiếu Web Crypto chặn gọi mô hình, giữ nhập Markdown cục bộ và Vocab chờ đối chiếu',async t=>{
+ const {p,errors}=await page(t)
+ const res=await p.evaluate(async()=>{
+   let modelCalls=0
+   const origFetch=window.fetch
+   window.fetch=async(url,opts)=>{
+     const u=String(url)
+     if(u.includes('/api/ai/runtime-prompts'))return Response.json({ok:true,packVersion:'v1',taskId:new URL(u,location.origin).searchParams.get('task'),sha256:'0'.repeat(64),template:JSON.stringify({system:'S',userTemplate:'{{word}}'})})
+     if(u.includes('generativelanguage')||u.includes('api.groq.com')||u.includes('api.openai.com')||u==='/api/ai/proxy'){modelCalls++;return Response.json({error:'should not call'},{status:500})}
+     return origFetch(url,opts)
+   }
+   const origSubtle=crypto.subtle
+   Object.defineProperty(crypto,'subtle',{value:undefined,configurable:true})
+   let verifyErr=null
+   try{
+     await AI_PROVIDERS_CONFIG.verifyTemplate({template:'hello',sha256:'0'.repeat(64)})
+   }catch(e){
+     verifyErr={code:e.code,msg:e.message}
+   }
+   const cryptoAvailable=AI_PROVIDERS_CONFIG.isWebCryptoSha256Available()
+   localStorage.setItem(KEYS.apiKey,'AIzaMockLocalKeyForTestOnly123456')
+   const vocabRes=await (async()=>{
+     if(!window.VocabStudio)return null
+     return VocabStudio.gradeTier2Semantic('huge','large','vi-en',{en:'large',vi:'lớn'})
+   })()
+   const md='### Câu 1 [MCQ]\n2 + 2 = ?\nA. 3\nB. 4\nĐáp án: B\n'
+   UETConverter.importLocalMarkdown(md,'local-no-crypto.md')
+   const importedCount=UETConverter.getValidQuestions().length
+   Object.defineProperty(crypto,'subtle',{value:origSubtle,configurable:true})
+   window.fetch=origFetch
+   return {cryptoAvailable,verifyErr,modelCalls,importedCount,vocabRes}
+ })
+ assert.equal(res.cryptoAvailable,false)
+ assert.equal(res.verifyErr?.code,'PROMPT_VERIFY_UNAVAILABLE')
+ assert.match(res.verifyErr?.msg,/HTTPS|localhost/)
+ assert.equal(res.modelCalls,0)
+ assert.equal(res.importedCount,1)
+ assert.deepEqual(errors,[])
+})

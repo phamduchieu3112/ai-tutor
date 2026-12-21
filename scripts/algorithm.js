@@ -7,9 +7,9 @@ try{
  const stats=await p.evaluate(()=>{
   const deck=state.decks[0],base=deck.questions[0]
   const measure=f=>{
-    f()
-    const a=Array.from({length:15},()=>{const t=performance.now();f();return performance.now()-t}).sort((a,b)=>a-b)
-    return {median:a[7],p95:a[14]}
+    for(let i=0;i<5;i++)f()
+    const a=Array.from({length:50},()=>{const t=performance.now();f();return performance.now()-t}).sort((a,b)=>a-b)
+    return {samples:50,warmup:5,median:(a[24]+a[25])/2,p95:a[47],max:a[49]}
   }
   const p=Object.fromEntries(state.decks.map(d=>[d.id,{sessionQuestions:Array.from({length:100},(_,i)=>prepareQuestion({...base,id:'q'+i},d.id,false)),submitted:{},flags:{},answers:{}}]))
   localStorage.setItem(KEYS.progress,JSON.stringify(p))

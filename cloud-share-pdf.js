@@ -38,6 +38,7 @@ const CLOUD_CONFIG = {
     restoreMode: "merge",
     lastSyncText: "☁️ \u0110\u00e3 \u0111\u1ed3ng b\u1ed9",
     syncTimer: null,
+    syncStamp: null,
     pulledForEmail: "",
     backupMounted: false
   };
@@ -51,6 +52,22 @@ const CLOUD_CONFIG = {
       return parts[0].replace(/\./g, "") + "@gmail.com";
     }
     return clean;
+  }
+
+  function getSessionStamp() {
+    if (U() && typeof U().getSessionStamp === "function") return U().getSessionStamp();
+    const u = U() && U().state && U().state.user;
+    if (!u || typeof u !== "object") return null;
+    return { gen: cs.epoch || 0, uid: String(u.uid || "").trim(), email: normalizeEmailKey(u.email || "") };
+  }
+
+  function isSameSession(stamp) {
+    if (U() && typeof U().isSameSession === "function") return U().isSameSession(stamp);
+    const u = U() && U().state && U().state.user;
+    if (!stamp || !u || typeof u !== "object") return false;
+    return (cs.epoch || 0) === stamp.gen &&
+      String(u.uid || "").trim() === stamp.uid &&
+      normalizeEmailKey(u.email || "") === stamp.email;
   }
 
   function dateStamp() {
@@ -158,6 +175,8 @@ const CLOUD_CONFIG = {
     const maps=["progress","stats","user_profiles","settings","wrong_questions","vocab_studio"];
     if(![...arrays,...maps].some(k=>Object.hasOwn(obj,k)))return false;
     for(const k of arrays)if(k in obj && !Array.isArray(obj[k]))return false;
+    if (obj.adaptive_events?.length && (!window.AdaptiveReview?.validEvent ||
+        !obj.adaptive_events.every(window.AdaptiveReview.validEvent))) return false;
     for(const k of maps)if(k in obj && (!obj[k]||typeof obj[k]!=="object"||Array.isArray(obj[k])))return false;
     for(const k of arrays.filter(k=>!["pins","custom_subjects"].includes(k))){
       if(obj[k]?.some(row=>!row||typeof row!=="object"||Array.isArray(row)))return false;
@@ -385,26 +404,39 @@ const CLOUD_CONFIG = {
       cs.revision = 0;
       cs.readSerial=(cs.readSerial||0)+1;
       cs.pulledForEmail = "";
+      cs.syncOwner = "";
+      cs.syncStamp = null;
       if (cs.syncTimer) { clearTimeout(cs.syncTimer); cs.syncTimer = null; }
     },
     scheduleSync: function () {
       if (cs.hydrating) return;
       if (!U() || !U().state.user) return;
-      const normEmail = normalizeEmailKey(U().state.user.email);
+      const stamp = getSessionStamp();
+      if (!stamp) return;
+      const normEmail = stamp.email;
       // Guard against fresh empty device overwriting cloud before initial pull completes
       if (cs.pulledForEmail !== normEmail && countPayloadRecords(buildBackupPayload()) === 0) return;
       setSyncIndicator("🔄 \u0110ang l\u01b0u...");
       if (cs.syncTimer) clearTimeout(cs.syncTimer);
-      cs.syncTimer = setTimeout(function () {
-        cs.syncTimer=null;
-        if (normalizeEmailKey(U().state.user?.email || "")===normEmail) cloudStorageService.push();
-      }, 500);
+      cs.syncOwner = normEmail;
+      cs.syncStamp = stamp;
+      cs.syncTimer = setTimeout(() => cloudStorageService.flushScheduled(), 500);
+    },
+    flushScheduled: function () {
+      if (!cs.syncTimer) return;
+      clearTimeout(cs.syncTimer);
+      cs.syncTimer = null;
+      const stamp = cs.syncStamp;
+      cs.syncStamp = null;
+      if (cs.hydrating || !isSameSession(stamp)) return;
+      return cloudStorageService.push();
     },
     push: async function (opts) {
       const o = opts || {};
       const u = U().state.user;
-      if (!u) return { ok: false, error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." };
-      const normEmail = normalizeEmailKey(u.email);
+      const stamp = getSessionStamp();
+      if (!u || !stamp) return { ok: false, error: "Ch\u01b0a \u0111\u0103ng nh\u1eadp." };
+      const normEmail = stamp.email;
       const key = "cloud_" + normEmail;
       const epoch = cs.epoch;
       const rawPayload = {...buildBackupPayload(), revision: cs.revision || 0};
@@ -417,17 +449,19 @@ const CLOUD_CONFIG = {
 
       const prepared = trimPayloadForCloud(rawPayload);
       const cached=await idbPut(key, prepared.payload);
-      if (epoch !== cs.epoch || U().state.user !== u) return {ok:false};
+      if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
 
       if (typeof fetch === "function") {
         try {
+          const curUser = U().state.user;
           const hdr = { "Content-Type": "application/json", "X-User-Email": normEmail };
-          if (u.credential) hdr["Authorization"] = "Bearer " + u.credential;
+          if (curUser && curUser.credential) hdr["Authorization"] = "Bearer " + curUser.credential;
           const res = await fetch("/api/cloud/sync", { method: "PUT", headers: hdr, body: prepared.json, signal: AbortSignal.timeout(15000) });
-          if (epoch !== cs.epoch || U().state.user !== u) return {ok:false};
+          if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
           if (!res.ok) {
             const errData = await res.json().catch(function () { return {}; });
             const errMsg = (errData && errData.error) || ("HTTP " + res.status);
+            if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
             if (res.status === 409 && errData && errData.code === "EMPTY_OVERWRITE_BLOCKED") {
               setSyncIndicator("☁️ \u0110\u00e3 b\u1ea3o v\u1ec7 d\u1eef li\u1ec7u");
               return { ok: false, status: 409, code: errData.code, error: errMsg };
@@ -436,13 +470,16 @@ const CLOUD_CONFIG = {
             return { ok: false, status: res.status, error: errMsg };
           }
           const ack = await res.json();
-          if (epoch !== cs.epoch || U().state.user !== u || !ack.ok || ack.revision !== rawPayload.revision + 1 || ack.revision<(cs.revision||0)) throw Error("Thiếu xác nhận phiên bản");
+          if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
+          if (!ack.ok || ack.revision !== rawPayload.revision + 1 || ack.revision<(cs.revision||0)) throw Error("Thiếu xác nhận phiên bản");
           cs.revision = ack.revision;
           setSyncIndicator("☁️ \u0110\u00e3 \u0111\u1ed3ng b\u1ed9");
 
           return { ok: true, trimmed: prepared.trimmed };
         } catch (e) {
-          setSyncIndicator(cached?"Chưa đồng bộ • Đã lưu bản sao trên máy":"Không ghi được bản sao • Thử lại");
+          if (epoch === cs.epoch && isSameSession(stamp)) {
+            setSyncIndicator(cached?"Chưa đồng bộ • Đã lưu bản sao trên máy":"Không ghi được bản sao • Thử lại");
+          }
           return { ok: false, error: (e && e.message) || "L\u1ed7i k\u1ebft n\u1ed1i m\u00e1y ch\u1ee7." };
         }
       }
@@ -451,8 +488,9 @@ const CLOUD_CONFIG = {
     },
     pull: async function () {
       const u = U().state.user;
-      if (!u) return { ok: false };
-      const normEmail = normalizeEmailKey(u.email);
+      const stamp = getSessionStamp();
+      if (!u || !stamp) return { ok: false };
+      const normEmail = stamp.email;
       setSyncIndicator("🔄 \u0110ang \u0111\u1ed3ng b\u1ed9...");
       const epoch = cs.epoch;
       const serial=cs.readSerial=(cs.readSerial||0)+1;
@@ -460,12 +498,15 @@ const CLOUD_CONFIG = {
       const pending = !!cs.syncTimer;
       clearTimeout(cs.syncTimer);
       cs.syncTimer = null;
+      cs.syncStamp = null;
       let remote = null, received = false;
       if (typeof fetch === "function") {
         try {
+          const curUser = U().state.user;
           const hdr = { "X-User-Email": normEmail };
-          if (u.credential) hdr["Authorization"] = "Bearer " + u.credential;
+          if (curUser && curUser.credential) hdr["Authorization"] = "Bearer " + curUser.credential;
           const res = await fetch("/api/cloud/sync", { headers: hdr, signal: AbortSignal.timeout(15000) });
+          if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
           if (res.ok) {
             const j = await res.json();
             received = true;
@@ -473,10 +514,11 @@ const CLOUD_CONFIG = {
           }
         } catch (e) { /* fallback to IDB */ }
       }
+      if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
       if (!received && !remote && !countPayloadRecords(buildBackupPayload())) {
         remote = await idbGet("cloud_" + normEmail) || await idbGet("cloud_" + String(u.email || "").trim().toLowerCase());
       }
-      if (epoch !== cs.epoch || U().state.user !== u) return {ok:false};
+      if (epoch !== cs.epoch || !isSameSession(stamp)) return {ok:false, stale:true};
       if(serial!==cs.readSerial || (cs.revision||0)!==originalRevision)return {ok:false,stale:true};
       if(remote && !validateBackupPayload(remote)){
         setSyncIndicator("Bản sao không hợp lệ");

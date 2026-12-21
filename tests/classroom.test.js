@@ -49,10 +49,13 @@ test('Q10–12 • giao, làm, chấm và xem '+width+(delayDraft?' • phản h
  await p.click('#lmsQaSaveBtn')
  await p.check('#lmsAsSelectAllStudents')
  if(width!==768)await p.uncheck('#lmsAsParentEmail')
+ let publishes=0
+ p.on('request',r=>{if(r.url().endsWith('/assignments/sync')&&r.method()==='POST')publishes++})
  const sync=p.waitForResponse(r=>r.url().endsWith('assignments/sync'))
  await p.click('#lmsAsSave')
  const created=await sync
  assert.equal(created.status(),200)
+ assert.equal(publishes,1)
  const original=created.request().postDataJSON().assignments[0]
  const db=()=>JSON.parse(fs.readFileSync(s.dir+'/data/db.json'))
  const [a]=await p.evaluate(()=>JSON.parse(localStorage.uet_lms_assignments))

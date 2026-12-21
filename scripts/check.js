@@ -154,7 +154,11 @@ try {
       throw Error("Danh sách kiểm thử không đầy đủ")
   }
  }
-}catch(error){process.exitCode=1;throw error}finally{
+}catch(error){
+ process.exitCode=1
+ log.push({name:"runner",status:1,code:error.code||error.name})
+ throw error
+}finally{
  if(log.some(x=>x.status!==0))process.exitCode=1
  fs.writeFileSync(path.join(dir,'run.json'),JSON.stringify({mode,log,exitCode:process.exitCode||0},null,2))
  console.log(dir)

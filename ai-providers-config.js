@@ -379,7 +379,164 @@
     "openrouter:openrouter/free"
   ];
 
+  // Public protocol only. Task content comes from the runtime store.
+  const SUPPORTED_PROMPT_TASKS = [
+    "converter.chunk_user",
+    "converter.explain",
+    "converter.double_check",
+    "converter.solve_missing",
+    "converter.ocr_fallback",
+    "vocab.grade_semantic",
+    "vocab.enrich",
+    "converter_html.ocr_and_solve"
+  ];
+
+  function promptError(code, source, message) {
+    const err = new Error(message || code);
+    err.code = code;
+    err.source = source; // "client" | "server"
+    err.httpStatus = source === "client" ? 400 : 503;
+    return err;
+  }
+
+  function isWebCryptoSha256Available() {
+    return typeof crypto !== "undefined" && !!crypto && !!crypto.subtle && typeof crypto.subtle.digest === "function";
+  }
+
+  function required(value, source = "server", code = "PROMPT_TEMPLATE_INVALID") {
+    if (typeof value !== "string" || !value.trim()) throw promptError(code, source, code);
+    return value;
+  }
+
+  function parseJsonTemplate(raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw promptError("PROMPT_TEMPLATE_INVALID", "server", "PROMPT_TEMPLATE_INVALID");
+      }
+      return parsed;
+    } catch (e) {
+      if (e && e.source === "server") throw e;
+      throw promptError("PROMPT_TEMPLATE_INVALID", "server", "PROMPT_TEMPLATE_INVALID");
+    }
+  }
+
+  function fill(template, params, opts) {
+    const tpl = required(template, "server", "PROMPT_TEMPLATE_INVALID");
+    const safeParams = params && typeof params === "object" ? params : {};
+    const isServerFill = opts && opts.source === "server";
+    const allowedClientVars = opts && Array.isArray(opts.allowedClientVars) && opts.allowedClientVars.length
+      ? new Set(opts.allowedClientVars)
+      : null;
+    return tpl.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_, key) => {
+      if (!Object.hasOwn(safeParams, key) || safeParams[key] == null) {
+        if (isServerFill || (allowedClientVars && !allowedClientVars.has(key))) {
+          throw promptError("PROMPT_TEMPLATE_VARIABLE_INVALID", "server", "PROMPT_TEMPLATE_VARIABLE_INVALID");
+        }
+        throw promptError("PROMPT_VARIABLE_REQUIRED", "client", "PROMPT_VARIABLE_REQUIRED");
+      }
+      return String(safeParams[key]);
+    });
+  }
+
+  function renderTask(taskId, template, params = {}, meta) {
+    if (typeof taskId !== "string" || !SUPPORTED_PROMPT_TASKS.includes(taskId)) {
+      throw promptError("PROMPT_TASK_UNSUPPORTED", "client", "PROMPT_TASK_UNSUPPORTED");
+    }
+    if (params !== undefined && params !== null && (typeof params !== "object" || Array.isArray(params))) {
+      throw promptError("PROMPT_REQUEST_INVALID", "client", "PROMPT_REQUEST_INVALID");
+    }
+    const p = params || {};
+    const raw = required(template, "server", "PROMPT_TEMPLATE_INVALID");
+    switch (taskId) {
+      case "converter.chunk_user":
+        return { user: required(fill(raw, p, meta), "client", "PROMPT_VARIABLE_REQUIRED") };
+      case "converter.explain":
+      case "converter.double_check":
+      case "converter.solve_missing":
+        return { system: raw };
+      case "converter.ocr_fallback": {
+        const c = parseJsonTemplate(raw);
+        if (!c.guides || typeof c.guides !== "object") {
+          throw promptError("PROMPT_TEMPLATE_INVALID", "server", "PROMPT_TEMPLATE_INVALID");
+        }
+        const guide = required(Object.hasOwn(c.guides, p.subject) ? c.guides[p.subject] : c.guides.auto, "server", "PROMPT_TEMPLATE_INVALID");
+        const prefix = required(p.keepPrefix ? c.prefixKeep : c.prefixDrop, "server", "PROMPT_TEMPLATE_INVALID");
+        const system = required(c.header, "server", "PROMPT_TEMPLATE_INVALID") + guide + "\n1. " + prefix + "\n" +
+          [c.rule2, c.rule3, c.rule4].map(v => required(v, "server", "PROMPT_TEMPLATE_INVALID")).join("\n");
+        const flag = p.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ";
+        const subject = p.subject && p.subject !== "auto" ? "[SUBJECT=" + p.subject + "] " : "";
+        switch (p.mode) {
+          case "unstructured": return { system, user: required(c.unstructuredUserPrefix, "server", "PROMPT_TEMPLATE_INVALID") + required(p.text, "client", "PROMPT_VARIABLE_REQUIRED") };
+          case "vision_retry": return { system, user: flag + required(c.visionRetrySuffix, "server", "PROMPT_TEMPLATE_INVALID") };
+          case "vision_pipeline": return { system, user: flag + subject + required(c.visionPipelineSuffix, "server", "PROMPT_TEMPLATE_INVALID") };
+          default: throw promptError("PROMPT_MODE_INVALID", "client", "PROMPT_MODE_INVALID");
+        }
+      }
+      case "vocab.grade_semantic":
+      case "vocab.enrich": {
+        const c = parseJsonTemplate(raw);
+        return {
+          system: required(c.system || c.defaultSystem, "server", "PROMPT_TEMPLATE_INVALID"),
+          user: required(fill(c.userTemplate, p, meta), "client", "PROMPT_VARIABLE_REQUIRED")
+        };
+      }
+      case "converter_html.ocr_and_solve": {
+        const c = parseJsonTemplate(raw);
+        if (p.mode === "solve") return { system: required(c.solveSystemPrompt, "server", "PROMPT_TEMPLATE_INVALID") };
+        const subjectGuide = c.guides && typeof c.guides === "object" && Object.hasOwn(c.guides, p.subject) ? c.guides[p.subject] : "";
+        const prefixRule = required(p.keepPrefix ? c.prefixKeep : c.prefixDrop, "server", "PROMPT_TEMPLATE_INVALID");
+        return {
+          system: required(fill(c.ocrSystemTemplate, { subjectGuide, prefixRule }, { source: "server" }), "server", "PROMPT_TEMPLATE_INVALID"),
+          user: required(c.ocrUserText, "server", "PROMPT_TEMPLATE_INVALID")
+        };
+      }
+      default: throw promptError("PROMPT_TASK_UNSUPPORTED", "client", "PROMPT_TASK_UNSUPPORTED");
+    }
+  }
+
+  function withTask(payload, template, meta) {
+    const { promptTask, ...result } = payload;
+    if (!promptTask || typeof promptTask !== "object" || Array.isArray(promptTask)) {
+      throw promptError("PROMPT_REQUEST_INVALID", "client", "PROMPT_REQUEST_INVALID");
+    }
+    const { system, user } = renderTask(promptTask.taskId, template, promptTask.params, meta);
+    if (system) {
+      const existing = payload.systemInstruction;
+      const parts = typeof existing === "string" ? [{ text: existing }] : existing?.parts || [];
+      result.systemInstruction = { parts: [...parts, { text: system }] };
+    }
+    if (user) {
+      const [first, ...rest] = payload.contents || [];
+      const parts = (first?.parts || []).filter(part => part && !part.isPromptPlaceholder);
+      result.contents = [{ role: "user", ...first, parts: [{ text: user }, ...parts] }, ...rest];
+    }
+    return result;
+  }
+
+  function systemText(payload) {
+    const sys = payload?.systemInstruction;
+    return typeof sys === "string" ? sys : (sys?.parts || []).map(p => p.text).filter(Boolean).join("\n");
+  }
+
   return {
+    SUPPORTED_PROMPT_TASKS,
+    promptError,
+    isWebCryptoSha256Available,
+    renderTask, withTask, systemText,
+    async verifyTemplate(data) {
+      if (!isWebCryptoSha256Available()) {
+        throw promptError(
+          "PROMPT_VERIFY_UNAVAILABLE",
+          "client",
+          "Tr\u00ecnh duy\u1ec7t kh\u00f4ng h\u1ed7 tr\u1ee3 x\u00e1c minh SHA-256 (Web Crypto) tr\u00ean k\u1ebft n\u1ed1i HTTP kh\u00f4ng b\u1ea3o m\u1eadt. H\u00e3y truy c\u1eadp qua HTTPS ho\u1eb7c localhost / 127.0.0.1 \u0111\u1ec3 d\u00f9ng t\u00ednh n\u0103ng AI (nh\u1eadp Markdown c\u1ee5c b\u1ed9 v\u1eabn ho\u1ea1t \u0111\u1ed9ng b\u00ecnh th\u01b0\u1eddng)."
+        );
+      }
+      const bytes = new TextEncoder().encode(required(data && data.template, "server", "PROMPT_TEMPLATE_INVALID"));
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const hash = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
+      if (hash !== data.sha256) throw promptError("PROMPT_TASK_HASH_MISMATCH", "server", "PROMPT_TASK_HASH_MISMATCH");
+    },
     DEFAULT_MODEL_ID: DEFAULT_MODEL_ID,
     DEFAULT_STREAMING: DEFAULT_STREAMING,
     FAST_TEXT_MODELS: FAST_TEXT_MODELS,
