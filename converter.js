@@ -3513,7 +3513,7 @@
     const hasLoadedData = cState.questions.length > 0 || !!cState.studyNoteMarkdown || cState.chunkStates.length > 0;
     const showHeroUpload = !hasLoadedData || cState.uploadExpanded;
 
-    let h = '<div class="conv-shell">';
+    let h = '';
 
     // 1. Dismissible API status, wrapped for small screens
     if (!hasPersonal && !cState.disclaimerDismissed) {
@@ -3878,8 +3878,15 @@
       '</div>';
     }
 
-    h += '</div>';
-    root.innerHTML = h;
+    // Keep the shell mounted across progress and cancel events. A pending
+    // browser event on one section must not retain the other sections.
+    let shell = root.querySelector(':scope > .conv-shell');
+    if (!shell) {
+      shell = document.createElement('div');
+      shell.className = 'conv-shell';
+      root.replaceChildren(shell);
+    }
+    shell.innerHTML = h;
 
     if (!cState.mounted) {
       cState.mounted = true;
