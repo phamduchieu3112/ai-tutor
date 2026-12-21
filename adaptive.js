@@ -4,25 +4,34 @@
   else root.AdaptiveReview=factory()
 })(globalThis,function(){
   const days=[1,3,7,14,30],day=86400000
+  const VALID_STATUS={wrong:1,blank:1,partial:1,correct:1}
   const key=(deckId,revision,id)=>JSON.stringify([deckId,revision,id])
   function validEvent(e){
-    return !!e && typeof e.id==="string" && e.id.trim().length>0 && Number.isFinite(e.at)
+    return !!e && typeof e.id==="string" && e.id.length>0 && (e.id.charCodeAt(0)>32 || e.id.trim().length>0) && Number.isFinite(e.at)
   }
   // Statistics preserve input order for equal timestamps. Scheduling breaks ties by ID.
   function timeline(events,compare){
     const rows=[]
-    for(const e of events)if(validEvent(e))rows.push(e)
-    return rows.sort(compare)
+    let inOrder=true,prev=null
+    for(let i=0;i<events.length;i++){
+      const e=events[i]
+      if(!validEvent(e))continue
+      if(inOrder && prev!==null && compare(prev,e)>0)inOrder=false
+      prev=e
+      rows.push(e)
+    }
+    return inOrder?rows:rows.sort(compare)
   }
   const byTime=(a,b)=>a.at-b.at
-  const bySchedule=(a,b)=>byTime(a,b)||a.id.localeCompare(b.id)
+  const bySchedule=(a,b)=>a.at-b.at||a.id.localeCompare(b.id)
   function fold(events){
     return schedule(timeline(events,bySchedule))
   }
   function schedule(rows,stats){
     const items=new Map(),seen=new Set()
-    for(const e of rows){
-      if(seen.has(e.id)||!['wrong','blank','partial','correct'].includes(e.status))continue
+    for(let i=0;i<rows.length;i++){
+      const e=rows[i]
+      if(seen.has(e.id)||!VALID_STATUS[e.status])continue
       seen.add(e.id)
       const k=key(e.deck,e.revision,e.question),prev=items.get(k)
       if(stats)stats.add(e,k)
@@ -62,8 +71,9 @@
   }
   function statistics(rows,now){
     const seen=new Set(),stats=counter(now)
-    for(const e of rows){
-      if(seen.has(e.id)||!["correct","partial","wrong","blank"].includes(e.status))continue
+    for(let i=0;i<rows.length;i++){
+      const e=rows[i]
+      if(seen.has(e.id)||!VALID_STATUS[e.status])continue
       seen.add(e.id)
       stats.add(e,key(e.deck,e.revision,e.question))
     }

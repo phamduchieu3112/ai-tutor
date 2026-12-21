@@ -1722,17 +1722,19 @@
     const res=await request("/api/ai/proxy",{method:"POST",
       headers:{"Content-Type":"application/json",Authorization:"Bearer "+idToken},body:bodyStr});
 
-    if (!res.ok) {
-      const errBody = await res.json().catch(function () { return {}; });
-      const msg = (errBody && errBody.error && errBody.error.message) || errBody.error || ("HTTP " + res.status);
-      if (res.status === 401) {
-        throw new Error("Phi\u00ean \u0111\u0103ng nh\u1eadp Google \u0111\u00e3 h\u1ebft h\u1ea1n ho\u1eb7c kh\u00f4ng h\u1ee3p l\u1ec7. H\u00e3y \u0111\u0103ng nh\u1eadp l\u1ea1i ho\u1eb7c d\u00f9ng API Key c\u00e1 nh\u00e2n. (" + msg + ")");
+      if (!res.ok) {
+        const errBody = await res.json().catch(function () { return {}; });
+        const msg = (errBody && errBody.error && errBody.error.message) || errBody.error || ("HTTP " + res.status);
+        if (res.status === 401) {
+          throw new Error("Phi\u00ean \u0111\u0103ng nh\u1eadp Google \u0111\u00e3 h\u1ebft h\u1ea1n ho\u1eb7c kh\u00f4ng h\u1ee3p l\u1ec7. H\u00e3y \u0111\u0103ng nh\u1eadp l\u1ea1i ho\u1eb7c d\u00f9ng API Key c\u00e1 nh\u00e2n. (" + msg + ")");
+        }
+        if (res.status === 429) {
+          throw new Error("System Key Pool \u0111\u00e3 ch\u1ea1m gi\u1edbi h\u1ea1n d\u00f9ng chung ho\u1eb7c quota t\u1ea1m th\u1eddi. H\u00e3y th\u00eam API Key c\u00e1 nh\u00e2n mi\u1ec5n ph\u00ed \u0111\u1ec3 d\u00f9ng kh\u00f4ng gi\u1edbi h\u1ea1n! (" + msg + ")");
+        }
+        const err = new Error(formatFriendlyGeminiError(msg));
+        if (errBody && errBody.code) err.code = errBody.code;
+        throw err;
       }
-      if (res.status === 429) {
-        throw new Error("System Key Pool \u0111\u00e3 ch\u1ea1m gi\u1edbi h\u1ea1n d\u00f9ng chung ho\u1eb7c quota t\u1ea1m th\u1eddi. H\u00e3y th\u00eam API Key c\u00e1 nh\u00e2n mi\u1ec5n ph\u00ed \u0111\u1ec3 d\u00f9ng kh\u00f4ng gi\u1edbi h\u1ea1n! (" + msg + ")");
-      }
-      throw new Error(formatFriendlyGeminiError(msg));
-    }
 
     const fbProvider = res.headers.get("X-AI-Fallback-Provider") || "";
     const fbModel = res.headers.get("X-AI-Fallback-Model") || "";
@@ -1928,7 +1930,7 @@
         lastErrorMsg = (errBody && errBody.error && errBody.error.message) || ("HTTP " + res.status);
         if (![401,403,404,429,502,503,504].includes(res.status)) break;
       } catch (e) {
-        if (firstTokenRecorded || signal.aborted || e?.name==="AbortError") throw e;
+        if (firstTokenRecorded || signal.aborted || e?.name==="AbortError" || e?.code==="PROMPT_VERIFY_UNAVAILABLE") throw e;
         lastErrorMsg = (e && e.message) || "Network error";
       }
     }
