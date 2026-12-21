@@ -158,6 +158,8 @@ const CLOUD_CONFIG = {
     const maps=["progress","stats","user_profiles","settings","wrong_questions","vocab_studio"];
     if(![...arrays,...maps].some(k=>Object.hasOwn(obj,k)))return false;
     for(const k of arrays)if(k in obj && !Array.isArray(obj[k]))return false;
+    if (obj.adaptive_events?.length && (!window.AdaptiveReview?.validEvent ||
+        !obj.adaptive_events.every(window.AdaptiveReview.validEvent))) return false;
     for(const k of maps)if(k in obj && (!obj[k]||typeof obj[k]!=="object"||Array.isArray(obj[k])))return false;
     for(const k of arrays.filter(k=>!["pins","custom_subjects"].includes(k))){
       if(obj[k]?.some(row=>!row||typeof row!=="object"||Array.isArray(row)))return false;

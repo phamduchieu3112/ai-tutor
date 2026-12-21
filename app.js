@@ -1303,12 +1303,12 @@ function renderReview(box) {
       state.session=draft;startTimer();navigateTo("/practice/session");
     };
   }
-  const analytics=AdaptiveReview.describe(events,Date.now());
-  node.insertAdjacentHTML("beforeend",'<p>'+esc(analytics)+'</p>');
+  const review=AdaptiveReview.prepare(events,Date.now());
+  node.insertAdjacentHTML("beforeend",'<p>'+esc(review.summary)+'</p>');
   const pool=state.decks.map(d=>({...d,questions:d.questions.filter(q=>!QuizCore.issue(q)&&QuizCore.kind(q)!=="ESSAY")}));
   function refresh(){
     const now=Date.now();
-    const {due,chosen}=AdaptiveReview.plan(pool,events,now,Number($("dailyMinutes").value),Math.floor(now/86400000));
+    const {due,chosen}=review.plan(pool,now,Number($("dailyMinutes").value),Math.floor(now/86400000));
     $("dailyInfo").textContent=due+" câu đến hạn · "+chosen.length+" câu trong phiên · khoảng "+chosen.length+" phút (ước tính 1 phút/câu)";
     $("dailyReason").innerHTML=chosen.map(({q,card})=>'<li><span translate="no">'+esc(q.text.slice(0,80))+'</span> · '+(!card?"Câu mới":card.stage?"Đã đến lịch":"Cần ôn lại")+'</li>').join("");
     $("dailyGo").disabled=!chosen.length;
@@ -1326,16 +1326,16 @@ function logReview(s,i){
   measureActive();
   const event={id:s.attemptId+"."+i,session:s.attemptId,account:state.user?.email||"guest",deck:q.deckId,
     revision:q.deckRevision??deck?.revision??0,question:q.origId,mode:s.mode,topic:q.topic||deck?.subject||"",
-    at:Date.now(),status:result.status,hits:result.hits,count:result.count,activeMs:s.active?.[i]||0,hint:false,attempt:1+events.filter(x=>x.deck===q.deckId&&x.question===q.origId&&x.revision===(q.deckRevision||0)).length};
-  if(events.some(x=>x.id===event.id))return;
+    at:Date.now(),status:result.status,hits:result.hits,count:result.count,activeMs:s.active?.[i]||0,hint:false,attempt:1+events.filter(x=>x?.deck===q.deckId&&x.question===q.origId&&x.revision===(q.deckRevision||0)).length};
+  if(events.some(x=>x?.id===event.id))return;
   events.push(event);
   if(!saveJSON(adaptiveKey("events"),events,true))return;
   if(s.mode==="adaptive" && Object.keys(s.submitted).length===s.questions.length){
-    const current=events.filter(x=>x.session===s.attemptId);
+    const current=events.filter(x=>x?.session===s.attemptId);
     const dates=[...AdaptiveReview.fold(events).values()].filter(x=>x.session===s.attemptId);
     const next=dates.length?new Date(Math.min(...dates.map(x=>x.due))).toLocaleDateString("vi-VN"):"Giữ lịch trước";
     const correct=current.filter(x=>x.status==="correct").length;
-    const improved=current.filter(x=>x.status==="correct"&&events.some(y=>y.session!==x.session&&y.question===x.question&&y.deck===x.deck&&y.revision===x.revision&&y.status!=="correct")).length;
+    const improved=current.filter(x=>x.status==="correct"&&events.some(y=>y && y.session!==x.session&&y.question===x.question&&y.deck===x.deck&&y.revision===x.revision&&y.status!=="correct")).length;
     s.reviewMessage="Đúng "+correct+"/"+current.length+" · Cải thiện "+improved+" câu · Cần ôn "+(current.length-correct)+" câu · Ôn tiếp "+next;
     showToast(s.reviewMessage,"info");
   }

@@ -93,3 +93,38 @@ test('Q05 Q12 • dry run, replace thiếu trường, lỗi giữa chừng, khô
  assert.deepEqual(result,{valid:true,invalid:false,damaged:false,failed:false,rollback:true,second:true,history:['a','b'],decks:[1,2,2,2,1,1],pins:['sample']})
  assert.deepEqual(errors,[])
 })
+
+test('Q05 • lịch ôn lỗi không ghi một phần khi bật hoặc tắt',async t=>{
+ const {p,ctx,errors}=await open(b,s.url,390,1)
+ t.after(()=>ctx.close())
+ await p.goto(s.url,{waitUntil:'networkidle'})
+ const checked=await p.evaluate(()=>{
+   const key=adaptiveKey('events')
+   const a={id:'a',at:42,status:'wrong',session:'s',deck:'d0',revision:0,question:'q0'}
+   const restore=(events,mode)=>UETCloud.applyBackupPayload({adaptive_events:events,pins:['new']},mode,{silent:true,skipScheduleSync:true})
+   const bad=[null,{...a,id:undefined},{...a,id:42},{...a,id:' '},{...a,at:'42'},{...a,at:null}]
+   let count=0
+   for(const enabled of [false,true]){
+     saveJSON(adaptiveKey('enabled'),enabled,true)
+     for(const mode of ['merge','replace']){
+       for(const row of bad){
+         const before=JSON.stringify(localStorage)
+         if(restore([a,row],mode)!==false || before!==JSON.stringify(localStorage))throw Error('Ghi bản lỗi')
+         count++
+       }
+       const events=[{...a,id:'b',at:50},a,a]
+       if(!restore(events,mode)||AdaptiveReview.fold(loadArr(key)).size!==1)throw Error('Lịch hợp lệ')
+     }
+   }
+   saveJSON(key,[a,...bad],true)
+   return count
+ })
+ assert.equal(checked,24)
+ await p.reload({waitUntil:'networkidle'})
+ for(const minutes of ['10','15','5']){
+   await p.selectOption('#dailyMinutes',minutes)
+   assert.match(await p.textContent('#dailyInfo'),new RegExp('· '+minutes+' câu trong phiên'))
+ }
+ assert.equal(await p.evaluate(()=>loadArr(adaptiveKey('events')).length),7)
+ assert.deepEqual(errors,[])
+})

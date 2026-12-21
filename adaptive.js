@@ -5,12 +5,27 @@
 })(globalThis,function(){
   const days=[1,3,7,14,30],day=86400000
   const key=(deckId,revision,id)=>JSON.stringify([deckId,revision,id])
+  function validEvent(e){
+    return !!e && typeof e.id==="string" && e.id.trim().length>0 && Number.isFinite(e.at)
+  }
+  // Statistics preserve input order for equal timestamps. Scheduling breaks ties by ID.
+  function timeline(events,compare){
+    const rows=[]
+    for(const e of events)if(validEvent(e))rows.push(e)
+    return rows.sort(compare)
+  }
+  const byTime=(a,b)=>a.at-b.at
+  const bySchedule=(a,b)=>byTime(a,b)||a.id.localeCompare(b.id)
   function fold(events){
+    return schedule(timeline(events,bySchedule))
+  }
+  function schedule(rows,stats){
     const items=new Map(),seen=new Set()
-    for(const e of events.slice().sort((a,b)=>a.at-b.at||a.id.localeCompare(b.id))){
-      if(!e.id||seen.has(e.id)||!Number.isFinite(e.at)||!['wrong','blank','partial','correct'].includes(e.status))continue
+    for(const e of rows){
+      if(seen.has(e.id)||!['wrong','blank','partial','correct'].includes(e.status))continue
       seen.add(e.id)
       const k=key(e.deck,e.revision,e.question),prev=items.get(k)
+      if(stats)stats.add(e,k)
       const good=e.status==='correct'
       const independent=!prev||prev.session!==e.session && e.at>=prev.due && e.at-prev.at>=3600000
       if(good && (!independent||e.hint))continue
@@ -20,7 +35,10 @@
     return items
   }
   function plan(decks,events,now,limit,seed){
-    const states=fold(events),available=[],ids=new Set()
+    return select(decks,fold(events),now,limit,seed)
+  }
+  function select(decks,states,now,limit,seed){
+    const available=[],ids=new Set()
     let due=0
     for(const deck of decks)for(const q of deck.questions){
       const k=key(deck.id,deck.revision||0,q.id),card=states.get(k)
@@ -40,18 +58,41 @@
     return {due,chosen}
   }
   function describe(events,now){
-    const seen=new Set(),cards=new Set(),counts=[[0,0],[0,0]]
-    for(const e of events.slice().sort((a,b)=>a.at-b.at)){
-      if(!e.id||seen.has(e.id)||!["correct","partial","wrong","blank"].includes(e.status))continue
+    return statistics(timeline(events,byTime),now)
+  }
+  function statistics(rows,now){
+    const seen=new Set(),stats=counter(now)
+    for(const e of rows){
+      if(seen.has(e.id)||!["correct","partial","wrong","blank"].includes(e.status))continue
       seen.add(e.id)
-      const k=key(e.deck,e.revision,e.question),n=cards.has(k)?1:0
+      stats.add(e,key(e.deck,e.revision,e.question))
+    }
+    return stats.summary()
+  }
+  function counter(now){
+    const cards=new Set(),counts=[[0,0],[0,0]]
+    function add(e,k){
+      const n=cards.has(k)?1:0
       cards.add(k)
-      if(e.at>now||now-e.at>30*day)continue
+      if(e.at>now||now-e.at>30*day)return
       counts[n][1]++
       if(e.status==="correct")counts[n][0]++
     }
     const stat=([correct,n])=>n?correct+"/"+n+" ("+Math.round(100*correct/n)+"%)"+(n<3?" · ít dữ liệu":""):"chưa có dữ liệu"
-    return "30 ngày · Đúng lần đầu "+stat(counts[0])+" · Sau ôn "+stat(counts[1])
+    return {add,summary:()=>"30 ngày · Đúng lần đầu "+stat(counts[0])+" · Sau ôn "+stat(counts[1])}
   }
-  return {fold,key,plan,describe}
+  // A snapshot belongs to one dashboard render. Due dates are checked on every selection.
+  function prepare(events,now){
+    const rows=timeline(events,byTime)
+    // When ID order differs, count in input order before reordering the private copy.
+    const reorder=rows.some((e,i)=>i && e.at===rows[i-1].at && rows[i-1].id.localeCompare(e.id)>0)
+    const stats=reorder?null:counter(now)
+    const summary=reorder?statistics(rows,now):null
+    const states=schedule(reorder?rows.sort(bySchedule):rows,stats)
+    return {
+      summary:summary??stats.summary(),
+      plan:(decks,time,limit,seed)=>select(decks,states,time,limit,seed)
+    }
+  }
+  return {fold,key,plan,describe,validEvent,prepare}
 })

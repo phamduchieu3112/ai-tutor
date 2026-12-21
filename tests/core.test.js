@@ -42,7 +42,11 @@ test('Converter • toàn văn, 60 mảnh, hủy và thử lại 300 câu',()=>{
 })
 
 test('adaptiveReview • lịch, trùng, chờ, ôn ngay, sai lại và đa dạng',()=>{
- const {fold,key,plan}=require('../adaptive'),events=[]
+ const {fold,key,plan,describe}=require('../adaptive'),events=[]
+ const event={id:'stable',session:'one',status:'wrong',deck:'d',revision:0,question:'q',at:42}
+ const damaged=[event,{...event,id:undefined},null,{...event,at:NaN}]
+ assert.deepEqual(fold(damaged),fold([event]))
+ assert.equal(describe(damaged,100),describe([event],100))
  let at=1
  const add=(status,session='s'+at)=>events.push({id:String(events.length),session,status,deck:'d',revision:0,question:'q',at})
  const current=()=>fold(events).get(key('d',0,'q'))
@@ -76,4 +80,21 @@ test('Q12 • first, highest trước làm tròn và sau chấm lại',()=>{
  assert.equal(core.effective([a,b,c,{attemptNo:4,score10:6.7}],'highest').attemptNo,4)
  c.score10=10
  assert.equal(core.effective([a,b,c],'highest').id,'c')
+})
+
+test('Ôn hôm nay • 100 seed, đồng thời, đảo thứ tự và đổi ngày',async t=>{
+ const {prepare,plan,describe}=require('../adaptive')
+ const decks=[{id:'d',questions:Array.from({length:30},(_,id)=>({id}))}]
+ for(let seed=1;seed<=100;seed++){
+   let v=seed
+   const rand=n=>((v=(Math.imul(v,1664525)+1013904223)>>>0)>>>3)%n
+   const items=Array.from({length:400},(_,i)=>({id:String(rand(300)),deck:'d',revision:0,question:rand(30),
+     session:String(rand(5)),at:seed%2?rand(50):i,status:['correct','wrong','blank','partial'][rand(4)]}))
+   const input=JSON.stringify(items),view=prepare(items,100)
+   assert.equal(view.summary,describe(items,100))
+   for(const [time,limit] of [[100,5],[86400100,10],[172800100,15]]){
+     assert.deepEqual(view.plan(decks,time,limit,seed),plan(decks,items,time,limit,seed))
+   }
+   assert.equal(JSON.stringify(items),input)
+ }
 })
