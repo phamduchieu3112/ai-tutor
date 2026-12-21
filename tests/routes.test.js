@@ -100,13 +100,14 @@ test('Điều hướng • tab đang chọn và vùng bấm trên màn hình h�
        return !r.width || (r.left>=parent.left-1 && r.right<=parent.right+1)
      }))
      const metrics=await p.evaluate(()=>({
+       helpInHeader:!!document.querySelector('.topbar #supportFab') && getComputedStyle(document.querySelector('#supportFab')).position!=='fixed',
        overflow:document.documentElement.scrollWidth-innerWidth,
        small:[...document.querySelectorAll('.pin-btn,.conv-inline-link,.conv-muted-link')].filter(el=>{
          const r=el.getBoundingClientRect()
          return r.width>0 && (r.height<24 || r.width<24)
        }).length
      }))
-     assert.deepEqual(metrics,{overflow:0,small:0})
+     assert.deepEqual(metrics,{overflow:0,small:0,helpInHeader:true})
    }
    if(path==='/vocab')assert.equal(await p.locator('#vsSearch').evaluate(el=>getComputedStyle(el).paddingLeft),'36px')
  }

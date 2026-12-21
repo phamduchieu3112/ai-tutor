@@ -678,14 +678,17 @@ button, input, select, textarea { font-family: inherit; }
 .quick-join-bar > div:first-child { display: flex; flex-direction: column; gap: 2px; }
 .login-share-box { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); }
 
-/* Floating Support Chat Button (?) */
-.support-fab {
-  position: fixed; left: 16px; bottom: 16px; z-index: 90;
-  width: 44px; height: 44px; border-radius: 50%; background: var(--brand); color: #fff;
-  text-decoration: none; font-weight: 800; font-size: 1.2rem; box-shadow: 0 6px 18px rgba(83, 71, 205, .35);
-  display: inline-flex; align-items: center; justify-content: center; transition: transform .15s, opacity .15s;
+/* Keep support within the header, clear of page actions. */
+.support-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  font-size: 1rem;
+  text-decoration: none;
 }
-.support-fab:hover { transform: scale(1.08); }
+.support-link:hover { color: var(--brand); border-color: currentColor; }
 
 /* Mobile (< 1024px) Responsive Overrides */
 @media (max-width: 1024px) {
@@ -701,7 +704,6 @@ button, input, select, textarea { font-family: inherit; }
   .qz-streak { font-size: .8rem; padding: 3px 8px; white-space: nowrap; }
   .qz-tiles { grid-template-columns: 1fr !important; gap: 10px; }
   .qz-tile { padding: 15px 14px; }
-  .support-fab { width: 34px; height: 34px; font-size: .95rem; left: 10px; bottom: 10px; opacity: .78; }
   .page { padding-bottom: 72px; }
 }
 
@@ -880,7 +882,7 @@ button, input, select, textarea { font-family: inherit; }
 @media print {
   @page { size: A4; margin: 15mm; }
   html, body { background: #ffffff !important; color: #0f172a !important; font-size: 10.5pt; line-height: 1.45; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .no-print, .topbar, .notice-banner, .modal-overlay, .toast-container, .support-fab, .mobile-drawer, .drawer-backdrop, main, #loginView, #appShell { display: none !important; }
+  .no-print, .topbar, .notice-banner, .modal-overlay, .toast-container, .mobile-drawer, .drawer-backdrop, main, #loginView, #appShell { display: none !important; }
   .print-only { display: block !important; background: #ffffff !important; color: #0f172a !important; }
   .print-doc { color: #0f172a !important; background: #ffffff !important; font-family: "Plus Jakarta Sans", Arial, sans-serif; }
   .a4-q-card, .print-q, .ws-q { break-inside: avoid !important; page-break-inside: avoid !important; }
@@ -1836,6 +1838,7 @@ button, input, select, textarea { font-family: inherit; }
   .topbar-left { gap: 6px; min-width: 0; }
   .brand-name { font-size: 1rem; }
   .brand .emblem { width: 28px; height: 28px; }
+  @media (max-width: 359px) { .brand .emblem { display: none; } }
   .top-right { gap: 6px; margin-left: auto; }
   .nav-tabs:not(.hidden) {
     display: flex !important;
@@ -2041,18 +2044,6 @@ button, input, select, textarea { font-family: inherit; }
   .a4-qr-box { align-self: center; }
   .a4-meta-grid, .a4-opts { grid-template-columns: 1fr !important; }
   .a4-kpi-grid { grid-template-columns: repeat(2, 1fr) !important; }
-
-  /* 8. Compact Floating Help Button (Bottom-Right, Safe-Area Aware) */
-  .support-fab {
-    width: 38px !important;
-    height: 38px !important;
-    font-size: 1rem !important;
-    right: 12px !important;
-    left: auto !important;
-    bottom: calc(14px + env(safe-area-inset-bottom)) !important;
-    opacity: .88;
-    box-shadow: 0 4px 12px rgba(83, 71, 205, .28) !important;
-  }
 }
 
 
