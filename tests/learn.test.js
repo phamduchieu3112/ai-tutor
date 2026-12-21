@@ -106,3 +106,44 @@ test('6.1 Q08 • 12/30, cờ, đóng tab, chuyển máy, ôn tiếp và Thi h�
  assert.equal(result[1][0].totals.blank,29)
  assert.deepEqual([...errors,...other.errors],[])
 })
+
+test('Vocab • phản hồi chưa chấm, điểm một phần và bộ nhớ theo tài khoản',async t=>{
+ const {p,ctx,errors}=await open(b,s.url,390)
+ t.after(()=>ctx.close())
+ await p.goto(s.url+'/vocab',{waitUntil:'networkidle'})
+ const results=await p.evaluate(async()=>{
+   const prev=window.fetch
+   let calls=0
+   window.fetch=async (url,options)=>{
+     if(url!=='/api/ai/proxy')return prev(url,options)
+     calls++
+     const result=calls===1?{s:'PARTIAL',p:73}:calls===2?{s:'CORRECT',p:100}:{s:'UNKNOWN'}
+     return Response.json({text:JSON.stringify(result)})
+   }
+   const grade=()=>VocabStudio.gradeTier2Semantic('big','large','vi-en',{en:'large',vi:'lớn'})
+   const first=await grade(),repeat=await grade(),email=state.user.email
+   state.user.email='other@example.test'
+   const other=await grade()
+   state.user.email=email
+   const invalid=await VocabStudio.gradeTier2Semantic('strange','odd','vi-en',{en:'odd',vi:'lạ'})
+   window.fetch=async (url,options)=>url==='/api/ai/proxy'?Response.json({},{status:503}):prev(url,options)
+   return [first.score,repeat.cached,other.score,invalid.status,invalid.score]
+ })
+ assert.deepEqual(results,[73,true,100,'needs_manual_check',null])
+ await p.click('[data-vs-page=quiz]')
+ await p.selectOption('#vsQuizType','typing')
+ await p.click('[data-vs-action=startQuiz]')
+ const snapshot=()=>p.evaluate(()=>JSON.stringify([loadObj(KEYS.mistakes),VocabStudio.storage.data.words]))
+ const before=await snapshot()
+ for(let i=0;i<10;i++){
+   await p.fill('#vsQuizInput','zzzzzz-unknown'+i)
+   await p.click('#vsQuizAnswerForm button')
+   await p.waitForSelector('#vsQuizNext')
+   assert.doesNotMatch(await p.textContent('.vs-feedback strong'),/0\/100|INCORRECT/)
+   await p.click('#vsQuizNext')
+ }
+ assert.match(await p.textContent('.vs-finish'),/10 câu chưa chấm/)
+ assert.doesNotMatch(await p.textContent('.vs-finish'),/0%|0\/10/)
+ assert.equal(await snapshot(),before)
+ assert.deepEqual(errors,[])
+})

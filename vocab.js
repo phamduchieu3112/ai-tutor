@@ -2329,12 +2329,13 @@
     return null;
   }
   function setGradeCache(cacheKey, val) {
+    if (gradeMemCache.size >= 200) gradeMemCache.delete(gradeMemCache.keys().next().value);
     gradeMemCache.set(cacheKey, val);
     try {
       const raw = sessionStorage.getItem(GRADE_CACHE_KEY);
       const obj = raw ? JSON.parse(raw) : {};
       const keys = Object.keys(obj);
-      if (keys.length > 200) delete obj[keys[0]];
+      if (keys.length >= 200) delete obj[keys[0]];
       obj[cacheKey] = val;
       sessionStorage.setItem(GRADE_CACHE_KEY, JSON.stringify(obj));
     } catch (e) { /* ignore */ }
@@ -2345,7 +2346,9 @@
     const expectedStr = String(expectedRaw || "").trim();
     const normWord = String((wordObj && wordObj.en) || expectedStr).trim().toLowerCase();
     const normInput = String(userInput || "").trim().toLowerCase();
-    const cacheKey = normWord + "|" + normInput + "|" + String(direction || "vi-en");
+    const account = U()?.state?.user?.email?.toLowerCase() || "guest";
+    const cacheKey = JSON.stringify([account, U()?.state?.lang || "vi", normWord, normInput,
+      direction || "vi-en", expectedStr, wordObj?.vi || ""]);
     const cached = getGradeCache(cacheKey);
     if (cached) return Object.assign({}, cached, { cached: true });
 
@@ -2368,7 +2371,8 @@
         timeoutMs: 7000
       });
       const rawStatus = String(parsed.s || parsed.status || "").toUpperCase();
-      const status = ["CORRECT", "PARTIAL", "INCORRECT"].indexOf(rawStatus) !== -1 ? rawStatus : "INCORRECT";
+      if (!["CORRECT", "PARTIAL", "INCORRECT"].includes(rawStatus)) throw Error("GRADE_STATUS_INVALID");
+      const status = rawStatus;
       const rawScore = parsed.p !== undefined ? parsed.p : parsed.score;
       const score = Math.max(0, Math.min(100, Math.round(Number(rawScore) || (status === "CORRECT" ? 100 : (status === "PARTIAL" ? 65 : 0)))));
       const feedback = String(parsed.f || parsed.feedback || "").trim().slice(0, 260) ||
@@ -2409,7 +2413,7 @@
     if (VocabStorageService.blocked) throw new Error("H\u00e3y kh\u00f4i ph\u1ee5c b\u1ed9 nh\u1edb tr\u01b0\u1edbc khi b\u1eaft \u0111\u1ea7u ki\u1ec3m tra");
     let pool, direction, type, listenStyle, dedupSummary = "";
     if (retry && quizSession) {
-      const ids = new Set(quizSession.records.filter(function (r) { return !r.correct; }).map(function (r) { return r.id; }));
+      const ids = new Set(quizSession.records.filter(function (r) { return !r.correct && r.status !== "needs_manual_check"; }).map(function (r) { return r.id; }));
       pool = activeWords().filter(function (w) { return ids.has(w.id); });
       direction = quizSession.direction;
       type = quizSession.type;
@@ -2657,18 +2661,25 @@
     const s = quizSession, total = s.questions.length;
     const correct = s.records.filter(function (r) { return r.correct; }).length;
     if (s.index >= total) {
-      const wrong = s.records.filter(function (r) { return !r.correct; });
+      const pending = s.records.filter(r => r.status === "needs_manual_check");
+      const graded = total - pending.length;
+      const wrong = s.records.filter(function (r) { return !r.correct && r.status !== "needs_manual_check"; });
       contentEl.innerHTML =
         '<div class="vs-panel vs-finish">' +
           '<div class="vs-eyebrow">BÀI KIỂM TRA HOÀN TẤT</div>' +
-          '<div class="vs-score-number vs-mono">' + correct + "/" + total + "</div>" +
-          "<h2>" + Math.round(correct / total * 100) + "% chính xác</h2>" +
-          "<p>" + (wrong.length ? "Các câu sai đã được gắn sao để bạn luyện lại." : "Bạn đã trả lời đúng tất cả các câu.") + "</p>" +
+          (graded ? '<div class="vs-score-number vs-mono">' + correct + "/" + graded + "</div>" +
+            "<h2>" + Math.round(correct / graded * 100) + "% chính xác</h2>" : "<h2>Chưa có điểm</h2>") +
+          (pending.length ? "<p>" + pending.length + " câu chưa chấm. Hãy tự đối chiếu đáp án bên dưới.</p>" : "") +
+          (wrong.length ? "<p>Bạn có thể luyện lại các câu chưa đúng.</p>" :
+            pending.length ? "" : "<p>Bạn đã trả lời đúng tất cả các câu.</p>") +
           '<div class="vs-row">' +
             (wrong.length ? '<button type="button" class="vs-primary" data-vs-action="retryQuiz">Luyện lại các câu sai</button>' : "") +
             '<button type="button" data-vs-action="exitQuiz">Tạo bài kiểm tra mới</button>' +
           "</div>" +
         "</div>" +
+        (pending.length ? '<div class="vs-panel"><h2>Câu chưa chấm</h2>' + pending.map(r =>
+          "<p><strong>" + esc(r.question) + "</strong><br>Bạn trả lời: " + esc(r.response) +
+          "<br>Đáp án: " + esc(r.answer) + "</p>").join("") + "</div>" : "") +
         (wrong.length ? '<div class="vs-panel vs-wrong-list"><h2>Các câu cần luyện lại</h2>' + wrong.map(function (r) {
           return '<div class="vs-wrong-item"><strong>' + esc(r.question) + "</strong><p>Bạn trả lời: " + esc(r.response) + "</p><p>Đáp án: <strong>" + esc(r.answer) + "</strong></p></div>";
         }).join("") + "</div>" : "");
@@ -2702,8 +2713,8 @@
       (f
         ? (function () {
             const st = f.status || (f.correct ? "CORRECT" : "INCORRECT");
-            const cls = st === "CORRECT" ? "vs-grade-correct" : (st === "PARTIAL" ? "vs-grade-partial" : "wrong vs-grade-incorrect");
-            const heading = st === "CORRECT"
+            const cls = st === "needs_manual_check" ? "vs-grade-pending" : st === "CORRECT" ? "vs-grade-correct" : (st === "PARTIAL" ? "vs-grade-partial" : "wrong vs-grade-incorrect");
+            const heading = st === "needs_manual_check" ? "Chưa chấm · Cần tự đối chiếu" : st === "CORRECT"
               ? ("✅ CORRECT (" + (f.score != null ? f.score : 100) + "/100)")
               : (st === "PARTIAL"
                 ? ("🟡 PARTIAL (" + (f.score != null ? f.score : 65) + "/100)")
