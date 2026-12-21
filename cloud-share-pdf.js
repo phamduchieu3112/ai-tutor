@@ -397,10 +397,15 @@ const CLOUD_CONFIG = {
       if (cs.pulledForEmail !== normEmail && countPayloadRecords(buildBackupPayload()) === 0) return;
       setSyncIndicator("🔄 \u0110ang l\u01b0u...");
       if (cs.syncTimer) clearTimeout(cs.syncTimer);
-      cs.syncTimer = setTimeout(function () {
-        cs.syncTimer=null;
-        if (normalizeEmailKey(U().state.user?.email || "")===normEmail) cloudStorageService.push();
-      }, 500);
+      cs.syncOwner = normEmail;
+      cs.syncTimer = setTimeout(() => cloudStorageService.flushScheduled(), 500);
+    },
+    flushScheduled: function () {
+      if (!cs.syncTimer) return;
+      clearTimeout(cs.syncTimer);
+      cs.syncTimer = null;
+      if (cs.hydrating || normalizeEmailKey(U().state.user?.email || "") !== cs.syncOwner) return;
+      return cloudStorageService.push();
     },
     push: async function (opts) {
       const o = opts || {};

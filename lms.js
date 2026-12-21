@@ -62,11 +62,22 @@
   function saveAssignments(list, skipCloudSync) {
     const res = U().saveJSON(LMS_KEYS.assignments, list);
     if (res && !skipCloudSync) {
-      syncAssignmentsToCloud(list).catch(()=>U().showToast("Đã lưu trên thiết bị, chưa đồng bộ bài giao.","error"));
+      const owner = U().state.user;
+      const version = ++assignmentSaveVersion;
+      lastCloudSyncTs = Date.now(); // The immediate repaint would submit the same list again.
+      // Flush the pending backup before publishing. An older save must never
+      // publish over a newer one or borrow a different teacher's session.
+      Promise.resolve(window.UETCloud?.cloudStorageService?.flushScheduled?.())
+        .catch(() => U().showToast("Chưa đồng bộ bản sao trên cloud.", "error"))
+        .then(() => {
+          if (version === assignmentSaveVersion && U().state.user === owner) return syncAssignmentsToCloud(list);
+        })
+        .catch(() => U().showToast("Đã lưu trên thiết bị, chưa đồng bộ bài giao.", "error"));
     }
     return res;
   }
 
+  let assignmentSaveVersion = 0;
   let lastCloudSyncTs = 0;
   async function syncAssignmentsToCloud(explicitList, force) {
     if (typeof fetch !== "function") return;
@@ -94,6 +105,7 @@
         })
       });
     });
+    const owner = U().state.user;
     const resp = await fetch("/api/lms/assignments/sync", {
       method: "POST",signal:AbortSignal.timeout(15000),
       headers: teacherHeaders(),
@@ -101,6 +113,7 @@
     });
     if (!resp.ok) throw Error("Chưa đồng bộ bài giao");
     const data = await resp.json().catch(function () { return {}; });
+    if (owner !== U().state.user) return;
     if(data.revoked?.length){
       const assignments=loadAssignments();
       let changed=false;

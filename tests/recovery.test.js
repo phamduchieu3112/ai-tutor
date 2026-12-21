@@ -128,3 +128,26 @@ test('Q05 • lịch ôn lỗi không ghi một phần khi bật hoặc tắt',a
  assert.equal(await p.evaluate(()=>loadArr(adaptiveKey('events')).length),7)
  assert.deepEqual(errors,[])
 })
+
+test('Q10 • lưu ngay một bản khi giao bài, không đồng bộ nhầm tài khoản',async t=>{
+ const {p,ctx,errors,puts}=await open(b,s.url,1366,1)
+ t.after(()=>ctx.close())
+ const result=await p.evaluate(async()=>{
+   const cloud=UETCloud.cloudStorageService
+   const owner=state.user.email
+   const assignment={id:'sample',code:'TESTA'}
+   saveJSON('uet_lms_assignments',[assignment])
+   cloud.scheduleSync()
+   const first=await cloud.flushScheduled()
+   const second=await cloud.flushScheduled()
+   cloud.scheduleSync()
+   state.user.email='second@example.test'
+   const other=await cloud.flushScheduled()
+   state.user.email=owner
+   return [first?.ok,!!second,!!other]
+ })
+ assert.deepEqual(result,[true,false,false])
+ assert.equal(puts.length,1)
+ assert.equal(puts[0].lms_assignments[0].code,'TESTA')
+ assert.deepEqual(errors,[])
+})
