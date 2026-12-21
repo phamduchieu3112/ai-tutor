@@ -234,6 +234,20 @@
   transition: background .15s, color .15s;
 }
 
+@media (max-width: 620px) {
+  .vocab-studio-container .vs-subnav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .vocab-studio-container .vs-subnav-btn {
+    min-height: 44px;
+    padding: 5px 6px;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+}
+
 .vocab-studio-container .vs-subnav-btn:hover {
   background: var(--vs-subtle);
   color: var(--vs-text);
@@ -362,10 +376,14 @@
   min-width: 200px;
 }
 
-.vocab-studio-container .vs-search input {
+.vocab-studio-container .vs-search #vsSearch {
   width: 100%;
   padding-left: 36px;
   padding-right: 34px;
+}
+
+@media (max-width: 520px) {
+  .vocab-studio-container .vs-toolbar .vs-search { flex: 1 0 100%; min-width: 0; }
 }
 
 .vocab-studio-container .vs-search > svg {

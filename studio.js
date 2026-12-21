@@ -520,7 +520,7 @@
 
     let h = (window.UETLms && typeof window.UETLms.renderStudioSubnav === "function" ? window.UETLms.renderStudioSubnav("home") : "") +
       '<div class="panel" style="margin-bottom:16px">' +
-      '<div class="panel-head"><div><h2>🎮 Creator Studio / Quiz Studio</h2>' +
+      '<div class="panel-head"><div><h2>🎮 Creator Studio</h2>' +
       '<p class="muted" style="margin:0;font-size:.86rem">Tr\u00ecnh t\u1ea1o &amp; ch\u01a1i Quiz t\u01b0\u01a1ng t\u00e1c chu\u1ea9n Quizizz / Wayground (KaTeX, Streak, Redemption, th\u1eddi gian t\u1eebng c\u00e2u).</p></div></div>' +
       '<div class="admin-grid" style="margin:12px 0 0">' +
         '<div class="deck-row"><strong>✍️ T\u1ea1o Quiz th\u1ee7 c\u00f4ng</strong><span class="muted" style="font-size:.8rem">T\u1ef1 so\u1ea1n t\u1eebng c\u00e2u h\u1ecfi v\u1edbi toolbar B/I/U, LaTeX &amp; \u1ea3nh</span>' +
@@ -808,6 +808,7 @@
       '</div></div>';
 
     const modal = U().$("qbModal");
+    modal.dataset.editorUrl = location.pathname + location.search + location.hash;
     const selector = U().$("qbType");
     for (const [key,label] of Object.entries({TF_GROUP:"Đúng / Sai",SHORT_ANSWER:"Trả lời ngắn",ORDERING:"Sắp xếp",ESSAY:"Tự luận"})) {
       selector.add(new Option(label,key,false,q.type===key));
@@ -1357,7 +1358,7 @@
     const sessSuffix = pl.sessionMeta ? (" – Phi\u00ean " + pl.sessionMeta.idx + "/" + pl.sessionMeta.totalSessions) : "";
     const saved=U().saveExamHistory({
       deckId: sState.quiz ? sState.quiz.id : "studio",
-      deckTitle: (sState.quiz ? sState.quiz.title : "Quiz Studio") + sessSuffix + " (Studio)",
+      deckTitle: (sState.quiz ? sState.quiz.title : "Creator Studio") + sessSuffix + " (Studio)",
       date: new Date().toISOString(),
       attemptId:pl.attemptId, rulesVersion:1, records:pl.records, totals:pl.totals, score: score10,
       correct: pl.correctCount,
