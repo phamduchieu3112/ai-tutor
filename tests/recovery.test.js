@@ -151,3 +151,101 @@ test('Q10 • lưu ngay một bản khi giao bài, không đồng bộ nhầm t�
  assert.equal(puts[0].lms_assignments[0].code,'TESTA')
  assert.deepEqual(errors,[])
 })
+
+test('Q10 • phiên LMS refresh object mới, A→B→A, trùng email khác uid, lưu nhanh và thử lại',async t=>{
+ const {p,ctx,errors}=await open(b,s.url,1366,1)
+ t.after(()=>ctx.close())
+ const res=await p.evaluate(async()=>{
+   const origFetch=window.fetch
+   const calls=[]
+   let failNextPost=false
+   let putDelay=null
+   let postDelay=null
+   window.fetch=async(url,opts={})=>{
+     const method=(opts.method||'GET').toUpperCase()
+     if(url==='/api/cloud/sync' && method==='PUT'){
+       calls.push({kind:'PUT',auth:opts.headers?.Authorization||'',email:opts.headers?.['X-User-Email']||''})
+       if(putDelay)await putDelay
+       const body=JSON.parse(opts.body)
+       return Response.json({ok:true,revision:(body.revision||0)+1})
+     }
+     if(url==='/api/lms/assignments/sync' && method==='POST'){
+       const body=JSON.parse(opts.body)
+       calls.push({kind:'POST',auth:opts.headers?.Authorization||'',codes:(body.assignments||[]).map(a=>a.code)})
+       if(postDelay)await postDelay
+       if(failNextPost){failNextPost=false;return Response.json({error:'fail'},{status:503})}
+       return Response.json({ok:true,revoked:[],submissions:[]})
+     }
+     return origFetch(url,opts)
+   }
+   const cloud=UETCloud.cloudStorageService
+   const waitTick=()=>new Promise(r=>setTimeout(r,30))
+
+   // 1) Same-session token refresh with a NEW state.user object -> must succeed (1 PUT then 1 POST)
+   UET.refreshUserSession({uid:'demo',email:'test@example.test',name:'Demo',credential:'tok-1',exp:Math.floor(Date.now()/1000)+3600})
+   const stamp1=UET.getSessionStamp()
+   UET.refreshUserSession({uid:'demo',email:'test@example.test',name:'Demo',credential:'tok-2',exp:Math.floor(Date.now()/1000)+3600})
+   const sameAfterRefresh=UET.isSameSession(stamp1)
+   cloud.scheduleSync()
+   window.UETLms.saveAssignments([{id:'a1',code:'C1',title:'Bài 1'}],false)
+   await waitTick()
+   const refreshOrder=calls.map(c=>c.kind+':'+c.auth)
+
+   // 2) Rapid multiple saves -> only latest publishes
+   calls.length=0
+   let releasePut
+   putDelay=new Promise(r=>{releasePut=r})
+   cloud.scheduleSync()
+   window.UETLms.saveAssignments([{id:'a1',code:'R1',title:'R1'}],false)
+   window.UETLms.saveAssignments([{id:'a1',code:'R2',title:'R2'}],false)
+   releasePut()
+   putDelay=null
+   await waitTick()
+   const rapidPosts=calls.filter(c=>c.kind==='POST').map(c=>c.codes.join(','))
+
+   // 3) Same email with DIFFERENT uid -> blocked as distinct principal
+   calls.length=0
+   let releasePut2
+   putDelay=new Promise(r=>{releasePut2=r})
+   cloud.scheduleSync()
+   const stampBeforeUid=UET.getSessionStamp()
+   state.user={uid:'other-uid',email:'test@example.test',name:'Other',credential:'tok-other',exp:Math.floor(Date.now()/1000)+3600}
+   const sameAfterUid=UET.isSameSession(stampBeforeUid)
+   releasePut2()
+   putDelay=null
+   const staleFlush=await cloud.flushScheduled()
+
+   // 4) Switch A -> B -> A increments sessionGen so old A request cannot borrow B or resurrect
+   state.user={uid:'uid-a',email:'a@example.test',name:'A',credential:'tok-a1',exp:Math.floor(Date.now()/1000)+3600}
+   state.sessionGen=(state.sessionGen||0)+1
+   const genA1=UET.getSessionStamp()
+   state.sessionGen++
+   state.user={uid:'uid-b',email:'b@example.test',name:'B',credential:'tok-b',exp:Math.floor(Date.now()/1000)+3600}
+   const sameDuringB=UET.isSameSession(genA1)
+   state.sessionGen++
+   state.user={uid:'uid-a',email:'a@example.test',name:'A',credential:'tok-a2',exp:Math.floor(Date.now()/1000)+3600}
+   const sameBackToA=UET.isSameSession(genA1)
+
+   // 5) Cloud error preserves local assignments and allows immediate retry
+   calls.length=0
+   failNextPost=true
+   window.UETLms.saveAssignments([{id:'a1',code:'RETRY1',title:'Retry'}],false)
+   await waitTick()
+   const localAfterFail=loadArr('uet_lms_assignments').map(a=>a.code)
+   await window.UETLms.syncAssignmentsToCloud(null,false)
+   const retryPosts=calls.filter(c=>c.kind==='POST').length
+
+   window.fetch=origFetch
+   return {sameAfterRefresh,refreshOrder,rapidPosts,sameAfterUid,staleFlushOk:!!staleFlush?.ok,sameDuringB,sameBackToA,localAfterFail,retryPosts}
+ })
+ assert.equal(res.sameAfterRefresh,true)
+ assert.deepEqual(res.refreshOrder,['PUT:Bearer tok-2','POST:Bearer tok-2'])
+ assert.deepEqual(res.rapidPosts,['R2'])
+ assert.equal(res.sameAfterUid,false)
+ assert.equal(res.staleFlushOk,false)
+ assert.equal(res.sameDuringB,false)
+ assert.equal(res.sameBackToA,false)
+ assert.deepEqual(res.localAfterFail,['RETRY1'])
+ assert.equal(res.retryPosts,2)
+ assert.deepEqual(errors,[])
+})

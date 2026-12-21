@@ -148,6 +148,7 @@ const PRICING_FEATURES = {
 
 const state = {
   user: null,
+  sessionGen: 0,
   backendOnline: false,
   tab: "dashboard",
   decks: [],
@@ -756,7 +757,46 @@ function enterGuestShareMode() {
   updateChrome();
 }
 
+function normalizeAuthEmail(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const parts = clean.split("@");
+  if (parts.length === 2 && (parts[1] === "gmail.com" || parts[1] === "googlemail.com")) {
+    return parts[0].replace(/\./g, "") + "@gmail.com";
+  }
+  return clean;
+}
+function getSessionStamp(user) {
+  const u = user === undefined ? state.user : user;
+  if (!u || typeof u !== "object") return null;
+  const uid = String(u.uid || "").trim();
+  const email = normalizeAuthEmail(u.email || "");
+  if (!uid && !email) return null;
+  return { gen: state.sessionGen || 0, uid: uid, email: email };
+}
+function isSameSession(stamp, user) {
+  const u = user === undefined ? state.user : user;
+  if (!stamp || !u || typeof u !== "object") return false;
+  return (state.sessionGen || 0) === stamp.gen &&
+    String(u.uid || "").trim() === stamp.uid &&
+    normalizeAuthEmail(u.email || "") === stamp.email;
+}
+function refreshUserSession(nextUser) {
+  if (!nextUser || typeof nextUser !== "object") return false;
+  const cur = state.user;
+  const samePrincipal = cur &&
+    String(cur.uid || "").trim() === String(nextUser.uid || "").trim() &&
+    normalizeAuthEmail(cur.email || "") === normalizeAuthEmail(nextUser.email || "");
+  if (samePrincipal) {
+    state.user = Object.assign({}, cur, nextUser);
+    saveJSON(KEYS.auth, state.user);
+    return true;
+  }
+  onAuthenticated(nextUser);
+  return false;
+}
+
 function onAuthenticated(user) {
+  state.sessionGen = (state.sessionGen || 0) + 1;
   state.user = user;
   recordLocalUserLogin(user, false);
   renderUserChrome();
@@ -774,6 +814,7 @@ function onAuthenticated(user) {
 }
 
 function logout() {
+  state.sessionGen = (state.sessionGen || 0) + 1;
   Features.cancel();
   window.UETConverter?.cancel();
   stopTimer();
@@ -4755,7 +4796,7 @@ window.UET = {
   CURRICULUM: CURRICULUM_CATALOG,
   migrateLegacyQuizzes: migrateLegacyQuizzes,
   getInitialLmsParams: function () { return Object.assign({}, INITIAL_LMS_PARAMS, { consumed: initialLmsConsumed }); },
-  state: state, KEYS: KEYS, XLSX_HEADERS: XLSX_HEADERS, LETTERS: LETTERS, TIERS: TIERS, TIER_ORDER: TIER_ORDER,
+  state: state, getSessionStamp: getSessionStamp, isSameSession: isSameSession, refreshUserSession: refreshUserSession, normalizeAuthEmail: normalizeAuthEmail, KEYS: KEYS, XLSX_HEADERS: XLSX_HEADERS, LETTERS: LETTERS, TIERS: TIERS, TIER_ORDER: TIER_ORDER,
   $: $, esc: esc, renderRich: renderRich, setText: setText, setHTML: setHTML, toggleEl: toggleEl, on: on, clamp: clamp,
   fmtMoney: fmtMoney, fmtDate: fmtDate, fmtDateTime: fmtDateTime,
   storageKey, loadJSON: loadJSON, loadObj: loadObj, loadArr: loadArr, saveJSON: saveJSON, removeKey: removeKey,

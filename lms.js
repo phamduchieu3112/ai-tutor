@@ -58,33 +58,61 @@
   function loadStudents() { return U().loadArr(LMS_KEYS.students); }
   function saveStudents(list) { return U().saveJSON(LMS_KEYS.students, list); }
 
+  function getSessionStamp() {
+    if (U() && typeof U().getSessionStamp === "function") return U().getSessionStamp();
+    const u = U() && U().state && U().state.user;
+    if (!u || typeof u !== "object") return null;
+    return { gen: 0, uid: String(u.uid || "").trim(), email: String(u.email || "").trim().toLowerCase() };
+  }
+  function isSameSession(stamp) {
+    if (U() && typeof U().isSameSession === "function") return U().isSameSession(stamp);
+    const u = U() && U().state && U().state.user;
+    if (!stamp || !u || typeof u !== "object") return false;
+    return String(u.uid || "").trim() === stamp.uid && String(u.email || "").trim().toLowerCase() === stamp.email;
+  }
   function loadAssignments() { return U().loadArr(LMS_KEYS.assignments); }
   function saveAssignments(list, skipCloudSync) {
     const res = U().saveJSON(LMS_KEYS.assignments, list);
     if (res && !skipCloudSync) {
-      const owner = U().state.user;
+      const stamp = getSessionStamp();
       const version = ++assignmentSaveVersion;
       lastCloudSyncTs = Date.now(); // The immediate repaint would submit the same list again.
       // Flush the pending backup before publishing. An older save must never
       // publish over a newer one or borrow a different teacher's session.
       Promise.resolve(window.UETCloud?.cloudStorageService?.flushScheduled?.())
-        .catch(() => U().showToast("Chưa đồng bộ bản sao trên cloud.", "error"))
-        .then(() => {
-          if (version === assignmentSaveVersion && U().state.user === owner) return syncAssignmentsToCloud(list);
+        .then((flushRes) => {
+          if (flushRes && flushRes.ok === false && !flushRes.skipped && !flushRes.stale && isSameSession(stamp)) {
+            U().showToast("Chưa đồng bộ bản sao trên cloud.", "error");
+          }
         })
-        .catch(() => U().showToast("Đã lưu trên thiết bị, chưa đồng bộ bài giao.", "error"));
+        .catch(() => {
+          if (isSameSession(stamp)) U().showToast("Chưa đồng bộ bản sao trên cloud.", "error");
+        })
+        .then(() => {
+          if (version === assignmentSaveVersion && isSameSession(stamp)) {
+            return syncAssignmentsToCloud(list, true, { stamp, version });
+          }
+        })
+        .catch(() => {
+          if (version === assignmentSaveVersion) lastCloudSyncTs = 0;
+          if (isSameSession(stamp)) U().showToast("Đã lưu trên thiết bị, chưa đồng bộ bài giao.", "error");
+        });
     }
     return res;
   }
 
   let assignmentSaveVersion = 0;
+  let assignmentSyncVersion = 0;
   let lastCloudSyncTs = 0;
-  async function syncAssignmentsToCloud(explicitList, force) {
+  async function syncAssignmentsToCloud(explicitList, force, ctx) {
     if (typeof fetch !== "function") return;
+    const stamp = (ctx && ctx.stamp) || getSessionStamp();
+    if (!stamp || !isSameSession(stamp)) return;
     const now = Date.now();
     if (!force && !explicitList && now - lastCloudSyncTs < 15000) return;
     const list = Array.isArray(explicitList) ? explicitList : loadAssignments();
     if (!list.length) return;
+    const syncGen = ++assignmentSyncVersion;
     lastCloudSyncTs = now;
     const bundles = list.map(function (a) {
       const qs = resolveAssignmentQuestions(a);
@@ -105,20 +133,31 @@
         })
       });
     });
-    const owner = U().state.user;
-    const resp = await fetch("/api/lms/assignments/sync", {
-      method: "POST",signal:AbortSignal.timeout(15000),
-      headers: teacherHeaders(),
-      body: JSON.stringify({ assignments: bundles })
-    });
-    if (!resp.ok) throw Error("Chưa đồng bộ bài giao");
+    if (!isSameSession(stamp)) return;
+    let resp;
+    try {
+      resp = await fetch("/api/lms/assignments/sync", {
+        method: "POST", signal: AbortSignal.timeout(15000),
+        headers: teacherHeaders(),
+        body: JSON.stringify({ assignments: bundles })
+      });
+    } catch (netErr) {
+      if (syncGen === assignmentSyncVersion) lastCloudSyncTs = 0;
+      throw netErr;
+    }
+    if (!isSameSession(stamp)) return;
+    if (!resp.ok) {
+      if (syncGen === assignmentSyncVersion) lastCloudSyncTs = 0;
+      throw Error("Chưa đồng bộ bài giao");
+    }
     const data = await resp.json().catch(function () { return {}; });
-    if (owner !== U().state.user) return;
-    if(data.revoked?.length){
-      const assignments=loadAssignments();
-      let changed=false;
-      for(const item of assignments)if(!item.revoked && data.revoked.includes(item.id)){item.revoked=true;changed=true;}
-      if(changed)saveAssignments(assignments,true);
+    if (!isSameSession(stamp)) return;
+    if (syncGen !== assignmentSyncVersion) return;
+    if (data.revoked?.length && (!ctx?.version || ctx.version === assignmentSaveVersion)) {
+      const assignments = loadAssignments();
+      let changed = false;
+      for (const item of assignments) if (!item.revoked && data.revoked.includes(item.id)) { item.revoked = true; changed = true; }
+      if (changed) saveAssignments(assignments, true);
     }
     if (data && Array.isArray(data.submissions) && data.submissions.length) {
       const localSubs = loadSubmissions();
@@ -136,7 +175,7 @@
           added++;
         }
       });
-      if (added > 0) {
+      if (added > 0 && isSameSession(stamp)) {
         saveSubmissions(localSubs);
         refreshStudio();
       }
@@ -505,7 +544,7 @@
         '</div>' +
 
         '<div class="lms-toolbar">' +
-          '<input type="search" class="ql-input lms-search" id="lmsStudentSearch" value="' + esc(lmsState.studentQuery) + '" placeholder="Tìm theo tên, lớp, trường, email phụ huynh...">' +
+          '<input type="search" class="ql-input lms-search" id="lmsStudentSearch" value="' + esc(lmsState.studentQuery) + '" placeholder="' + esc(tr("Tìm tên, lớp, email...")) + '" aria-label="' + esc(tr("Tìm học sinh theo tên, lớp, trường hoặc email phụ huynh")) + '">'+
           '<div class="lms-pills">' +
             '<button type="button" class="ql-tag' + (lmsState.classFilter === "all" ? " active" : "") + '" data-lms="filter-class" data-val="all">Tất cả (' + students.length + ')</button>' +
             classes.map(function (cls) {
@@ -4506,6 +4545,8 @@
     sendParentEmailBatch: sendParentEmailBatch,
     sendDeadlineReminders: sendDeadlineReminders,
     sendStudentGradebookEmail: sendStudentGradebookEmail,
-    openAssignmentModal: openAssignmentModal
+    openAssignmentModal: openAssignmentModal,
+    saveAssignments: saveAssignments,
+    syncAssignmentsToCloud: syncAssignmentsToCloud
   };
 })();
