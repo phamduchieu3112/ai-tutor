@@ -4,7 +4,8 @@
     "6.1 AI • pipeline thực 300 câu, 60 delta, render, đối chiếu giải thích",
     "6.1 • 20 vòng tab, editor, chơi, thoát và dừng Converter",
     "6.1 AI • tệp hỗn hợp, một đoạn lỗi, sửa tay, retry riêng và lưu kho",
-    "6.1 AI • cache theo nội dung, đuôi khác, đáp án, tài khoản và TTL"
+    "6.1 AI • cache theo nội dung, đuôi khác, đáp án, tài khoản và TTL",
+    "6.1 AI • thiếu Web Crypto chặn gọi mô hình, giữ nhập Markdown cục bộ và Vocab chờ đối chiếu"
   ],
   "api": [
     "dist, API, restart",
