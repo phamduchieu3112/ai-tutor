@@ -98,3 +98,34 @@ test('Ôn hôm nay • 100 seed, đồng thời, đảo thứ tự và đổi ng
    assert.equal(JSON.stringify(items),input)
  }
 })
+
+test('AI • hợp đồng tác vụ, Unicode, ảnh và hash',async t=>{
+ const cfg=require('../ai-providers-config'),store=require('../lib/prompt-store')
+ const text='Đề {{x}} · 日本語',image={inlineData:{mimeType:'image/png',data:'AA=='}}
+ const parts=[{isPromptPlaceholder:true},image,{text:'B'}]
+ const payload={systemInstruction:{parts:[{text:'S1'},{text:'S2'}]},contents:[{role:'user',parts},{role:'user',parts:[{text:'C'}]}]}
+ const run=(taskId,template,params)=>cfg.withTask({...payload,promptTask:{taskId,params}},template)
+ const chunk=run('converter.chunk_user','{{text}}',{text})
+ assert.equal(cfg.systemText(chunk),'S1\nS2')
+ assert.deepEqual(chunk.contents[0].parts,[{text},image,{text:'B'}])
+ assert.deepEqual(chunk.contents[1],payload.contents[1])
+ assert.equal(parts[0].isPromptPlaceholder,true)
+ assert.throws(()=>run('converter.chunk_user','{{missing}}',{text}))
+ assert.throws(()=>run('proxy.security_guard','{}',{}))
+ const sample={header:'H',guides:{auto:'A',math:'M'},prefixKeep:'K',prefixDrop:'D',rule2:'2',rule3:'3',rule4:'4',unstructuredUserPrefix:'U',visionRetrySuffix:'R',visionPipelineSuffix:'P'}
+ for(const mode of ['vision_pipeline','vision_retry','unstructured']){
+   const params={mode,subject:'math',keepPrefix:true,autoSolve:true,text}
+   const rendered=run('converter.ocr_fallback',' '+JSON.stringify(sample),params)
+   assert.equal(cfg.systemText(rendered),'S1\nS2\nHM\n1. K\n2\n3\n4')
+   assert.deepEqual(rendered.contents[0].parts.slice(1),[image,{text:'B'}])
+   assert.equal(rendered.contents[0].parts[0].text,mode==='vision_pipeline'?'[AUTO_SOLVE=TRUE] [SUBJECT=math] P':mode==='vision_retry'?'[AUTO_SOLVE=TRUE] R':'U'+text)
+   assert.throws(()=>run('converter.ocr_fallback',JSON.stringify({...sample,rule3:null}),params))
+ }
+ for(const taskId of ['vocab.enrich','vocab.grade_semantic']){
+   const tpl=JSON.stringify({system:'S',userTemplate:'{{word}}'})
+   assert.deepEqual(cfg.renderTask(taskId,tpl,{word:text}),{system:'S',user:text})
+   assert.throws(()=>cfg.renderTask(taskId,tpl,{}))
+ }
+ await cfg.verifyTemplate({template:text,sha256:store.sha256Hex(text)})
+ await assert.rejects(cfg.verifyTemplate({template:text,sha256:'bad'}))
+})

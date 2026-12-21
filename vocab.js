@@ -2103,19 +2103,16 @@
 
   const _vocabRuntimePromptCache = Object.create(null);
   async function fetchVocabRuntimePrompt(taskId, signal) {
-    if (_vocabRuntimePromptCache[taskId]) return _vocabRuntimePromptCache[taskId];
+    const cached = _vocabRuntimePromptCache[taskId];
+    if (cached && Date.now() < cached.expires) return cached.template;
     const res = await fetch("/api/ai/runtime-prompts?task=" + encodeURIComponent(taskId), { method: "GET", cache: "no-store", signal: signal });
     if (!res.ok) throw new Error("RUNTIME_PROMPT_UNAVAILABLE:" + taskId);
     const data = await res.json();
     if (!data || !data.ok || typeof data.template !== "string") throw new Error("RUNTIME_PROMPT_INVALID:" + taskId);
-    const parsed = JSON.parse(data.template);
-    _vocabRuntimePromptCache[taskId] = parsed;
-    return parsed;
-  }
-  function interpolateVocabTpl(tpl, vars) {
-    return String(tpl || "").replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (m, k) {
-      return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k] == null ? "" : vars[k]) : m;
-    });
+    if (data.taskId !== taskId || data.packVersion !== "v1") throw Error("PROMPT_VERSION_MISMATCH");
+    await window.AI_PROVIDERS_CONFIG.verifyTemplate(data);
+    _vocabRuntimePromptCache[taskId] = { template: data.template, expires: Date.now() + 300000 };
+    return data.template;
   }
 
   async function callFastVocabAI(opts) {
@@ -2139,10 +2136,8 @@
       try {
         let res;
         if (t.mode === "direct") {
-          const cfg = await fetchVocabRuntimePrompt(taskId, ctrl ? ctrl.signal : undefined);
-          const sysText = String(cfg.system || cfg.defaultSystem || "");
-          const userText = interpolateVocabTpl(cfg.userTemplate || "", taskParams);
-          if (!sysText || !userText) throw new Error("RUNTIME_PROMPT_EMPTY:" + taskId);
+          const template = await fetchVocabRuntimePrompt(taskId, ctrl ? ctrl.signal : undefined);
+          const { system: sysText, user: userText } = window.AI_PROVIDERS_CONFIG.renderTask(taskId, template, taskParams);
           if (t.provider === "gemini") {
             res = await fetch(t.endpoint, {
               method: "POST",

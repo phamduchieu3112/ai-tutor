@@ -10,25 +10,17 @@
 
   const _runtimePromptCache = Object.create(null);
   async function fetchRuntimePrompt(taskId, signal) {
-    if (_runtimePromptCache[taskId]) return _runtimePromptCache[taskId];
+    const cached = _runtimePromptCache[taskId];
+    if (cached && Date.now() < cached.expires) return cached.template;
     const res = await fetch("/api/ai/runtime-prompts?task=" + encodeURIComponent(taskId), { method: "GET", cache: "no-store", signal: signal });
     if (!res.ok) throw new Error("RUNTIME_PROMPT_UNAVAILABLE:" + taskId + ":" + res.status);
     const data = await res.json();
     if (!data || !data.ok || typeof data.template !== "string" || !data.template) throw new Error("RUNTIME_PROMPT_INVALID:" + taskId);
-    _runtimePromptCache[taskId] = data.template;
+    if (data.taskId !== taskId || data.packVersion !== "v1") throw Error("PROMPT_VERSION_MISMATCH");
+    await CFG().verifyTemplate(data);
+    _runtimePromptCache[taskId] = { template: data.template, expires: Date.now() + 300000 };
     return data.template;
   }
-  function renderTpl(tpl, vars) {
-    return String(tpl || "").replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, function (m, k) {
-      return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k] == null ? "" : vars[k]) : m;
-    });
-  }
-  function formatOcrPromptFromConfig(cfg, subject, keepPrefix) {
-    const g = (cfg && cfg.guides && (cfg.guides[subject] || cfg.guides.auto)) || "";
-    const pref = keepPrefix ? cfg.prefixKeep : cfg.prefixDrop;
-    return cfg.header + g + "\n1. " + pref + "\n" + cfg.rule2 + "\n" + cfg.rule3 + "\n" + cfg.rule4;
-  }
-
   const SAMPLE_ROWS = [
     ["T\u00ednh gi\u1edbi h\u1ea1n $L = \\lim_{x \\to 0} \\frac{\\sin 3x}{x}$:", "Multiple Choice", "1", "3", "$\\frac{1}{3}$", "0", "", "2", 30, "", "\u00c1p d\u1ee5ng $\\lim_{u \\to 0} \\frac{\\sin u}{u} = 1$, ta c\u00f3 $L = 3$."],
     ["Choose the word whose underlined part differs from the other three in pronunciation:", "Multiple Choice", "biom<u>a</u>ss", "a<u>c</u>tivity", "effi<u>c</u>ient", "<u>a</u>lthough", "", "1", 30, "", "Ph\u1ea7n g\u1ea1ch ch\u00e2n \u1edf <b>biomass</b> ph\u00e1t \u00e2m kh\u00e1c c\u00e1c ph\u01b0\u01a1ng \u00e1n c\u00f2n l\u1ea1i."],
@@ -1608,41 +1600,12 @@
 
   async function resolvePayloadForDirectBYOK(payload, signal) {
     if (!payload || !payload.promptTask) return payload;
-    const clone = Object.assign({}, payload);
-    const taskId = payload.promptTask.taskId;
-    const params = payload.promptTask.params || {};
-    const tpl = await fetchRuntimePrompt(taskId, signal);
-    let sysText = "";
-    let userText = "";
-    if (tpl.charAt(0) === "{") {
-      const cfg = JSON.parse(tpl);
-      if (taskId === "converter.ocr_fallback") {
-        sysText = formatOcrPromptFromConfig(cfg, params.subject, params.keepPrefix);
-        if (params.mode === "unstructured") userText = (cfg.unstructuredUserPrefix || "") + String(params.text || "");
-        else if (params.mode === "vision_retry") userText = (params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (cfg.visionRetrySuffix || "");
-        else if (params.mode === "vision_pipeline") userText = (params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ") + (params.subject && params.subject !== "auto" ? ("[SUBJECT=" + params.subject + "] ") : "") + (cfg.visionPipelineSuffix || "");
-      }
-    } else if (taskId === "converter.chunk_user") {
-      userText = renderTpl(tpl, params);
-    } else {
-      sysText = tpl;
-    }
-    if (sysText) clone.systemInstruction = { parts: [{ text: sysText }] };
-    if (userText) {
-      const origContents = Array.isArray(payload.contents) ? payload.contents : [];
-      if (origContents.length > 0 && Array.isArray(origContents[0].parts)) {
-        const rest = origContents[0].parts.filter(function (pt) { return pt && !pt.isPromptPlaceholder; });
-        clone.contents = [{ role: origContents[0].role || "user", parts: [{ text: userText }].concat(rest) }].concat(origContents.slice(1));
-      } else {
-        clone.contents = [{ role: "user", parts: [{ text: userText }] }];
-      }
-    }
-    delete clone.promptTask;
-    return clone;
+    const template = await fetchRuntimePrompt(payload.promptTask.taskId, signal);
+    return CFG().withTask(payload, template);
   }
 
   function convertGeminiPayloadToOpenAI(rawModel, payload, schemaHintCfg) {
-    const sysText = (payload && payload.systemInstruction && payload.systemInstruction.parts && payload.systemInstruction.parts[0] && payload.systemInstruction.parts[0].text) || "";
+    const sysText = CFG().systemText(payload);
     const schema = payload && payload.generationConfig && payload.generationConfig.responseSchema;
     let schemaHint = "";
     if (schema && schema.properties && schemaHintCfg && schemaHintCfg.base) {
@@ -1817,7 +1780,8 @@
       const effectivePayload = await resolvePayloadForDirectBYOK(payload, signal);
       let schemaHintCfg = null;
       if (!isGemini && effectivePayload && effectivePayload.generationConfig && effectivePayload.generationConfig.responseSchema) {
-        try { schemaHintCfg = JSON.parse(await fetchRuntimePrompt("converter.schema_hint", signal)); } catch (e) { schemaHintCfg = null; }
+        schemaHintCfg = JSON.parse(await fetchRuntimePrompt("converter.schema_hint", signal));
+        if (!schemaHintCfg?.base) throw Error("PROMPT_SCHEMA_MISSING");
       }
       const reqBodyObj = isGemini ? effectivePayload : convertGeminiPayloadToOpenAI(cand.rawModel, effectivePayload, schemaHintCfg);
 
@@ -1940,10 +1904,6 @@
       } else {
         reqBodyObj = convertGeminiPayloadToOpenAI(cand.rawModel, effectivePayload, null);
         delete reqBodyObj.response_format;
-        // Strip JSON-only schema hint injected by convertGeminiPayloadToOpenAI when streaming Markdown
-        if (reqBodyObj.messages && reqBodyObj.messages[0] && reqBodyObj.messages[0].role === "system") {
-          reqBodyObj.messages[0].content = (effectivePayload.systemInstruction && effectivePayload.systemInstruction.parts && effectivePayload.systemInstruction.parts[0] && effectivePayload.systemInstruction.parts[0].text) || "";
-        }
         reqBodyObj.stream = true;
       }
       try {
@@ -2355,15 +2315,6 @@
       cState.busy = false;
       renderConverter();
     }
-  }
-
-  function ocrPrompt(subject, keepPrefix) {
-    if (D() && D().MASTER_SYSTEM_PROMPT) return D().MASTER_SYSTEM_PROMPT;
-    const cached = _runtimePromptCache["converter.ocr_fallback"];
-    if (cached) {
-      try { return formatOcrPromptFromConfig(JSON.parse(cached), subject, keepPrefix); } catch (e) { /* ignore */ }
-    }
-    return "";
   }
 
   const QUESTION_LIST_SCHEMA = {
@@ -3555,7 +3506,7 @@
 
     let h = '<div class="conv-shell">';
 
-    // 1. Ultra-Slim Dismissible API Status Bar (max-height 38px, persisted in localStorage)
+    // 1. Dismissible API status, wrapped for small screens
     if (!hasPersonal && !cState.disclaimerDismissed) {
       h += '<div class="conv-slim-banner" id="sysDisclaimerBanner" role="status">' +
         '<div class="conv-slim-banner-main">' +
@@ -3630,11 +3581,11 @@
               ? '<img src="' + item.url + '" alt="">'
               : '<div class="conv-file-icon" aria-hidden="true">' + meta.icon + '</div>';
             return '<div class="conv-q-item">' + thumb +
-              '<div style="flex:1;min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + U().esc(item.name) + '</div>' +
+              '<div style="flex:1;min-width:0"><div style="font-weight:600;overflow-wrap:anywhere">' + U().esc(item.name) + '</div>' +
                 '<span class="muted">' + Math.max(1, Math.round(item.size / 1024)) + ' KB' + (item.width ? (" \u00b7 " + item.width + "\u00d7" + item.height) : "") + '</span>' +
                 '<span class="conv-file-badge">' + meta.badge + '</span>' +
               '</div>' +
-              '<button type="button" class="btn conv-btn-ghost btn-sm" data-cact="del-file" data-idx="' + idx + '"' + (cState.busy ? " disabled" : "") + '>\u2715</button></div>';
+              '<button type="button" class="btn conv-btn-ghost btn-sm" data-cact="del-file" aria-label="Bỏ tệp ' + U().esc(item.name) + '" data-idx="' + idx + '"' + (cState.busy ? " disabled" : "") + '>\u2715</button></div>';
           }).join("") + '</div>';
       }
 

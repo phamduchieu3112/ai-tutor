@@ -379,7 +379,88 @@
     "openrouter:openrouter/free"
   ];
 
+  // Public protocol only. Task content comes from the runtime store.
+  function required(value) {
+    if (typeof value !== "string" || !value.trim()) throw Error("PROMPT_FIELD_REQUIRED");
+    return value;
+  }
+
+  function fill(template, params) {
+    return required(template).replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_, key) => {
+      if (!Object.hasOwn(params, key) || params[key] == null) throw Error("PROMPT_VARIABLE_REQUIRED");
+      return String(params[key]);
+    });
+  }
+
+  function renderTask(taskId, template, params = {}) {
+    const raw = required(template);
+    switch (taskId) {
+      case "converter.chunk_user":
+        return { user: required(fill(raw, params)) };
+      case "converter.explain":
+      case "converter.double_check":
+      case "converter.solve_missing":
+        return { system: raw };
+      case "converter.ocr_fallback": {
+        const c = JSON.parse(raw);
+        const guide = required(Object.hasOwn(c.guides, params.subject) ? c.guides[params.subject] : c.guides.auto);
+        const prefix = required(params.keepPrefix ? c.prefixKeep : c.prefixDrop);
+        const system = required(c.header) + guide + "\n1. " + prefix + "\n" +
+          [c.rule2, c.rule3, c.rule4].map(required).join("\n");
+        const flag = params.autoSolve ? "[AUTO_SOLVE=TRUE] " : "[AUTO_SOLVE=FALSE] ";
+        const subject = params.subject && params.subject !== "auto" ? "[SUBJECT=" + params.subject + "] " : "";
+        switch (params.mode) {
+          case "unstructured": return { system, user: required(c.unstructuredUserPrefix) + required(params.text) };
+          case "vision_retry": return { system, user: flag + required(c.visionRetrySuffix) };
+          case "vision_pipeline": return { system, user: flag + subject + required(c.visionPipelineSuffix) };
+          default: throw Error("PROMPT_MODE_INVALID");
+        }
+      }
+      case "vocab.grade_semantic":
+      case "vocab.enrich": {
+        const c = JSON.parse(raw);
+        return { system: required(c.system || c.defaultSystem), user: required(fill(c.userTemplate, params)) };
+      }
+      case "converter_html.ocr_and_solve": {
+        const c = JSON.parse(raw);
+        if (params.mode === "solve") return { system: required(c.solveSystemPrompt) };
+        const subjectGuide = Object.hasOwn(c.guides, params.subject) ? c.guides[params.subject] : "";
+        const prefixRule = required(params.keepPrefix ? c.prefixKeep : c.prefixDrop);
+        return { system: required(fill(c.ocrSystemTemplate, { subjectGuide, prefixRule })), user: required(c.ocrUserText) };
+      }
+      default: throw Error("PROMPT_TASK_UNSUPPORTED");
+    }
+  }
+
+  function withTask(payload, template) {
+    const { promptTask, ...result } = payload;
+    const { system, user } = renderTask(promptTask.taskId, template, promptTask.params);
+    if (system) {
+      const existing = payload.systemInstruction;
+      const parts = typeof existing === "string" ? [{ text: existing }] : existing?.parts || [];
+      result.systemInstruction = { parts: [...parts, { text: system }] };
+    }
+    if (user) {
+      const [first, ...rest] = payload.contents || [];
+      const parts = (first?.parts || []).filter(part => part && !part.isPromptPlaceholder);
+      result.contents = [{ role: "user", ...first, parts: [{ text: user }, ...parts] }, ...rest];
+    }
+    return result;
+  }
+
+  function systemText(payload) {
+    const sys = payload?.systemInstruction;
+    return typeof sys === "string" ? sys : (sys?.parts || []).map(p => p.text).filter(Boolean).join("\n");
+  }
+
   return {
+    renderTask, withTask, systemText,
+    async verifyTemplate(data) {
+      const bytes = new TextEncoder().encode(required(data.template));
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const hash = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
+      if (hash !== data.sha256) throw Error("PROMPT_TASK_HASH_MISMATCH");
+    },
     DEFAULT_MODEL_ID: DEFAULT_MODEL_ID,
     DEFAULT_STREAMING: DEFAULT_STREAMING,
     FAST_TEXT_MODELS: FAST_TEXT_MODELS,
