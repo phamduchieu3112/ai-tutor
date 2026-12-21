@@ -2198,6 +2198,12 @@
           const reason = t.mode + ":" + t.provider + "(" + t.model + ") HTTP " + res.status + " " + errTxt.slice(0, 120);
           errors.push(reason);
           console.warn("[VocabStudio AI] Fallback after failure:", reason);
+          if (t.mode === "proxy" && res.status === 400) {
+            const badReqErr = new Error("PROMPT_REQUEST_INVALID");
+            badReqErr.code = "PROMPT_REQUEST_INVALID";
+            badReqErr.noRetry = true;
+            throw badReqErr;
+          }
           continue;
         }
         const data = await res.json();
@@ -2211,6 +2217,7 @@
         return extractJsonObject(rawText);
       } catch (err) {
         if (extSignal && extSignal.aborted) throw apiError("cancelled", "Aborted");
+        if (err && (err.noRetry || err.code === "PROMPT_VERIFY_UNAVAILABLE" || err.code === "PROMPT_REQUEST_INVALID")) throw err;
         const reason = t.mode + ":" + t.provider + " " + ((err && err.message) || "error");
         errors.push(reason);
         console.warn("[VocabStudio AI] Attempt failed:", reason);
@@ -2341,12 +2348,25 @@
     } catch (e) { /* ignore */ }
   }
 
+  function tr(viStr) {
+    if (U() && typeof U().translateString === "function") {
+      return U().translateString(viStr, U().getLang ? U().getLang() : "vi");
+    }
+    return viStr;
+  }
+  function getGradeAccountKey() {
+    const u = U() && U().state && U().state.user;
+    if (!u || typeof u !== "object") return "guest";
+    const uid = String(u.uid || "").trim();
+    const email = String(u.email || "").trim().toLowerCase();
+    return uid + "|" + email;
+  }
   /* Tier 2 – Ultra-Fast Compact AI Semantic Grader (thinkingBudget: 0, temperature: 0, max_tokens: 120) */
   async function gradeTier2Semantic(userInput, expectedRaw, direction, wordObj) {
     const expectedStr = String(expectedRaw || "").trim();
     const normWord = String((wordObj && wordObj.en) || expectedStr).trim().toLowerCase();
     const normInput = String(userInput || "").trim().toLowerCase();
-    const account = U()?.state?.user?.email?.toLowerCase() || "guest";
+    const account = getGradeAccountKey();
     const cacheKey = JSON.stringify([account, U()?.state?.lang || "vi", normWord, normInput,
       direction || "vi-en", expectedStr, wordObj?.vi || ""]);
     const cached = getGradeCache(cacheKey);
@@ -2388,14 +2408,18 @@
       return out;
     } catch (err) {
       console.warn("[VocabStudio AI] Tier 2 semantic grading needs manual check:", err && err.message);
+      const isCryptoUnavailable = err && err.code === "PROMPT_VERIFY_UNAVAILABLE";
       return {
         tier: 2,
         status: "needs_manual_check",
         needsManualCheck: true,
         score: null,
-        feedback: "AI ch\u1ea5m ng\u1eef ngh\u0129a t\u1ea1m ch\u01b0a kh\u1ea3 d\u1ee5ng \u2014 vui l\u00f2ng t\u1ef1 \u0111\u1ed1i chi\u1ebfu \u0111\u00e1p \u00e1n chu\u1ea9n (ch\u01b0a ch\u1ea5m 0, kh\u00f4ng h\u1ea1 th\u00e0nh th\u1ea1o, kh\u00f4ng ghi S\u1ed5 tay sai).",
+        feedback: isCryptoUnavailable
+          ? tr("Trình duyệt không hỗ trợ xác minh SHA-256 trên kết nối HTTP không bảo mật. Hãy mở qua HTTPS hoặc localhost để dùng AI chấm ngữ nghĩa (câu này chưa chấm 0, không hạ thành thạo, không ghi Sổ tay sai).")
+          : tr("AI chấm ngữ nghĩa tạm chưa khả dụng — vui lòng tự đối chiếu đáp án chuẩn (chưa chấm 0, không hạ thành thạo, không ghi Sổ tay sai)."),
         expected_answer: expectedStr,
-        fallback: true
+        fallback: true,
+        reasonCode: isCryptoUnavailable ? "PROMPT_VERIFY_UNAVAILABLE" : "UNAVAILABLE"
       };
     }
   }
@@ -2668,16 +2692,16 @@
         '<div class="vs-panel vs-finish">' +
           '<div class="vs-eyebrow">BÀI KIỂM TRA HOÀN TẤT</div>' +
           (graded ? '<div class="vs-score-number vs-mono">' + correct + "/" + graded + "</div>" +
-            "<h2>" + Math.round(correct / graded * 100) + "% chính xác</h2>" : "<h2>Chưa có điểm</h2>") +
-          (pending.length ? "<p>" + pending.length + " câu chưa chấm. Hãy tự đối chiếu đáp án bên dưới.</p>" : "") +
-          (wrong.length ? "<p>Bạn có thể luyện lại các câu chưa đúng.</p>" :
-            pending.length ? "" : "<p>Bạn đã trả lời đúng tất cả các câu.</p>") +
+            "<h2>" + Math.round(correct / graded * 100) + "% " + esc(tr("chính xác")) + "</h2>" : "<h2>" + esc(tr("Chưa có điểm")) + "</h2>") +
+          (pending.length ? "<p>" + pending.length + " " + esc(tr("câu chưa chấm. Hãy tự đối chiếu đáp án bên dưới.")) + "</p>" : "") +
+          (wrong.length ? "<p>" + esc(tr("Bạn có thể luyện lại các câu chưa đúng.")) + "</p>" :
+            pending.length ? "" : "<p>" + esc(tr("Bạn đã trả lời đúng tất cả các câu.")) + "</p>") +
           '<div class="vs-row">' +
-            (wrong.length ? '<button type="button" class="vs-primary" data-vs-action="retryQuiz">Luyện lại các câu sai</button>' : "") +
-            '<button type="button" data-vs-action="exitQuiz">Tạo bài kiểm tra mới</button>' +
+            (wrong.length ? '<button type="button" class="vs-primary" data-vs-action="retryQuiz">' + esc(tr("Luyện lại các câu sai")) + '</button>' : "") +
+            '<button type="button" data-vs-action="exitQuiz">' + esc(tr("Tạo bài kiểm tra mới")) + '</button>' +
           "</div>" +
         "</div>" +
-        (pending.length ? '<div class="vs-panel"><h2>Câu chưa chấm</h2>' + pending.map(r =>
+        (pending.length ? '<div class="vs-panel"><h2>' + esc(tr("Câu chưa chấm")) + '</h2>' + pending.map(r =>
           "<p><strong>" + esc(r.question) + "</strong><br>Bạn trả lời: " + esc(r.response) +
           "<br>Đáp án: " + esc(r.answer) + "</p>").join("") + "</div>" : "") +
         (wrong.length ? '<div class="vs-panel vs-wrong-list"><h2>Các câu cần luyện lại</h2>' + wrong.map(function (r) {
@@ -2714,12 +2738,12 @@
         ? (function () {
             const st = f.status || (f.correct ? "CORRECT" : "INCORRECT");
             const cls = st === "needs_manual_check" ? "vs-grade-pending" : st === "CORRECT" ? "vs-grade-correct" : (st === "PARTIAL" ? "vs-grade-partial" : "wrong vs-grade-incorrect");
-            const heading = st === "needs_manual_check" ? "Chưa chấm · Cần tự đối chiếu" : st === "CORRECT"
+            const heading = st === "needs_manual_check" ? tr("⏳ Chưa chấm · Cần tự đối chiếu") : st === "CORRECT"
               ? ("✅ CORRECT (" + (f.score != null ? f.score : 100) + "/100)")
               : (st === "PARTIAL"
                 ? ("🟡 PARTIAL (" + (f.score != null ? f.score : 65) + "/100)")
                 : ("❌ INCORRECT (" + (f.score != null ? f.score : 0) + "/100) \u00b7 \u0110\u00e3 l\u01b0u S\u1ed5 tay sai"));
-            return '<div class="vs-feedback ' + cls + '" role="status">' +
+            return '<div class="vs-feedback ' + cls + '" role="status" aria-live="polite" data-grade-status="' + esc(st) + '">' +
               '<strong>' + heading + '</strong>' +
               (f.explanation ? '<p style="margin:4px 0">' + esc(f.explanation) + '</p>' : '') +
               '<p>\u0110\u00e1p \u00e1n chu\u1ea9n: <strong>' + esc(f.expectedAnswer || q.answer) + '</strong></p>' +
