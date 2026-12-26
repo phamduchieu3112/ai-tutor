@@ -15,6 +15,7 @@ const STATIC_FILES = [
   "quiz-core.js",
   "digitizer-engine.js",
   "features.js",
+  "ui-core.js",
   "app.js",
   "adaptive.js",
   "translations.js",

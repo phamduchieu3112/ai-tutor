@@ -181,6 +181,7 @@ const state = {
 /* ------------------------------ Utilities ------------------------------ */
 function $(id) { return document.getElementById(id); }
 function esc(s) {
+  if (window.UETCore && typeof window.UETCore.esc === "function") return window.UETCore.esc(s);
   return String(s === null || s === undefined ? "" : s).replace(/[&<>"']/g, function (c) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
   });
@@ -190,6 +191,18 @@ function sanitizeAllowedHtml(raw) {
   s = s.replace(/&lt;(\/?)(u|b|i|strong|em|sup|sub)&gt;/gi, "<$1$2>");
   s = s.replace(/&lt;br\s*\/?&gt;/gi, "<br>");
   return s;
+}
+function safeImageUrl(raw) {
+  const s = String(raw === null || raw === undefined ? "" : raw).trim();
+  if (!s) return "";
+  if (s.startsWith("/") && !s.startsWith("//")) return s;
+  if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)) return s;
+  if (/^blob:/i.test(s)) return s;
+  try {
+    const u = new URL(s, location.origin);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.href;
+  } catch (e) { /* invalid url */ }
+  return "";
 }
 function renderRich(raw) {
   const str = String(raw === null || raw === undefined ? "" : raw);
@@ -202,7 +215,7 @@ function renderRich(raw) {
     let html = "";
     if (typeof katex !== "undefined" && typeof katex.renderToString === "function") {
       try {
-        html = katex.renderToString(tex, { displayMode: isBlock, throwOnError: false, strict: false });
+        html = katex.renderToString(tex, { displayMode: isBlock, throwOnError: false, strict: false, trust: false });
       } catch (e) { html = "<code>" + esc(match) + "</code>"; }
     } else {
       html = "<code>" + esc(match) + "</code>";
@@ -713,8 +726,10 @@ function loadStoredAuth() {
 }
 
 function initGoogle() {
+  if (state.user) return;
   let tries = 0;
   const timer = setInterval(function () {
+    if (state.user) { clearInterval(timer); return; }
     tries++;
     if (typeof google !== "undefined" && google.accounts && google.accounts.id) {
       clearInterval(timer);
@@ -754,6 +769,8 @@ function onAuthenticated(user) {
   toggleEl("userChip", true);
   toggleEl("navTabs", true);
   toggleEl("hamburgerBtn", true);
+  toggleEl("topbarDivider", true);
+  toggleEl("topbarPageTitle", true);
   toggleEl("syncStatusChip", true);
   toggleEl("tierBadge", true);
   toggleEl("loginView", false);
@@ -785,7 +802,8 @@ function logout() {
   removeKey(KEYS.auth);
   location.replace("/");
   try { if (typeof google !== "undefined" && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect(); } catch (e) { /* b\u1ecf qua */ }
-  ["userChip", "navTabs", "hamburgerBtn", "syncStatusChip", "tierBadge", "appShell"].forEach(function (id) { toggleEl(id, false); });
+  ["userChip", "navTabs", "hamburgerBtn", "topbarDivider", "topbarPageTitle", "syncStatusChip", "tierBadge", "appShell"].forEach(function (id) { toggleEl(id, false); });
+  document.body.classList.remove("focus-mode");
   toggleEl("loginView", true);
   hideLoginError();
   document.title = "\u0110\u0103ng nh\u1eadp | AI Tutor";
@@ -1238,12 +1256,31 @@ function getUserPendingReqs(email) {
 }
 
 function updateChrome() {
+  const TAB_TITLES = {
+    dashboard: "Tổng quan",
+    study: "Ôn tập & Thi",
+    studio: "Creator Studio",
+    converter: "AI Converter",
+    vocab: "Vocab Studio",
+    flash: "Lật thẻ",
+    mistake: "Sổ tay sai",
+    profile: "Hồ sơ cá nhân",
+    pricing: "Gói nâng cấp",
+    api: "Cài đặt API",
+    guide: "Hướng dẫn API Key",
+    backup: "Sao lưu & Khôi phục",
+    admin: "Quản trị hệ thống"
+  };
+  setText("topbarPageTitle", TAB_TITLES[state.tab] || "AI Tutor");
+  const isFocus = state.tab === "study" && !!state.session;
+  document.body.classList.toggle("focus-mode", isFocus);
+  document.body.classList.toggle("show-font-tools", state.tab === "study" || state.tab === "flash" || state.tab === "vocab");
   const adm = isAdmin();
   const tier = currentTier();
   const info = adm ? TIERS.diamond : (TIERS[tier] || TIERS.none);
   const b = $("tierBadge");
   if (b) {
-    b.textContent = adm ? "👑 Admin (Diamond)" : (info.icon + " " + info.name);
+    b.textContent = adm ? "Admin · Diamond" : info.name;
     b.className = "tier-badge " + (adm ? "rank-diamond" : info.cls);
   }
   const mCnt = String(mistakeCount());
@@ -1364,6 +1401,7 @@ function renderDashboard() {
     const p=progress[deck.id];
     if (p && (!next || (p.savedAt||0)>(next.p.savedAt||0)) && isResumable(deck.id,progress)) next={deck,p};
   }
+  // Ensure #resumePanel stays inside .dash-top-grid when present
   let box=$("resumePanel");
   if (!box) {
     box=document.createElement("section");
@@ -1394,23 +1432,23 @@ function deckRowHTML(d, mode, progress, pins) {
   const pinned = pins.has(d.id);
   const pct = deckProgressPct(d.id,progress);
   const resume = isResumable(d.id,progress);
-  const lockExam = can("exam") ? "" : "🔒 ";
-  const lockExp = can("exportData") ? "" : "🔒 ";
+  const lockExam = can("exam") ? "" : " (Pro)";
+  const lockExp = can("exportData") ? "" : " (Pro)";
   let actions = "";
   if (mode === "flash") {
-    actions = '<button type="button" class="btn btn-primary btn-sm" data-action="flash">L\u1eadt th\u1ebb</button>';
+    actions = '<button type="button" class="btn btn-primary btn-sm" data-action="flash">Lật thẻ</button>';
   } else {
-    actions = '<button type="button" class="btn btn-primary btn-sm" data-action="practice">' + (resume ? "Ti\u1ebfp t\u1ee5c \u00f4n t\u1eadp" : "\u00d4n t\u1eadp") + "</button>" +
-      '<button type="button" class="btn btn-primary btn-sm" data-action="exam">' + lockExam + "Thi th\u1eed</button>" +
+    actions = '<button type="button" class="btn btn-primary btn-sm" data-action="practice">' + (resume ? "Tiếp tục ôn tập" : "Ôn tập") + "</button>" +
+      '<button type="button" class="btn btn-outline btn-sm" data-action="exam">Thi thử' + lockExam + "</button>" +
       '<button type="button" class="btn btn-outline btn-sm" data-action="studio">Quiz Studio</button>' +
-      (d.kind === "user" ? '<button type="button" class="btn btn-outline btn-sm" data-action="edit-meta" title="Ch\u1ec9nh s\u1eeda t\u00ean, kh\u1ed1i l\u1edbp, m\u00f4n h\u1ecdc">✏️ S\u1eeda th\u00f4ng tin</button>' : "");
+      (d.kind === "user" ? '<button type="button" class="btn btn-outline btn-sm" data-action="edit-meta" title="Chỉnh sửa tên, khối lớp, môn học">Sửa thông tin</button>' : "");
     if (mode === "dash") {
-      actions += '<button type="button" class="btn btn-outline btn-sm" data-action="flash">L\u1eadt th\u1ebb</button>' +
-        '<button type="button" class="btn btn-outline btn-sm" data-action="share" title="Chia s\u1ebb b\u1eb1ng Link, M\u00e3 \u0111\u1ec1 &amp; QR">🔗 Chia s\u1ebb</button>' +
-        '<button type="button" class="btn btn-outline btn-sm" data-action="pdf" title="Xu\u1ea5t PDF \u0111\u1ec3 in chu\u1ea9n A4">🖨️ Xu\u1ea5t PDF</button>' +
-        '<button type="button" class="btn btn-outline btn-sm" data-action="export-json" title="Xu\u1ea5t b\u1ed9 \u0111\u1ec1 ra file .json">' + lockExp + "Xu\u1ea5t .json</button>" +
-        '<button type="button" class="btn btn-outline btn-sm" data-action="export-xlsx" title="Xu\u1ea5t b\u1ed9 \u0111\u1ec1 ra file .xlsx">' + lockExp + "Xu\u1ea5t .xlsx</button>" +
-        (d.kind === "user" ? '<button type="button" class="btn btn-outline btn-sm" data-action="delete" title="X\u00f3a b\u1ed9 \u0111\u1ec1 n\u00e0y">X\u00f3a</button>' : "");
+      actions += '<button type="button" class="btn btn-outline btn-sm" data-action="flash">Lật thẻ</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" data-action="share" title="Chia sẻ bằng Link, Mã đề &amp; QR">Chia sẻ</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" data-action="pdf" title="Xuất PDF để in chuẩn A4">Xuất PDF</button>' +
+        '<button type="button" class="btn btn-outline btn-sm" data-action="export-json" title="Xuất bộ đề ra file .json">JSON' + lockExp + "</button>" +
+        '<button type="button" class="btn btn-outline btn-sm" data-action="export-xlsx" title="Xuất bộ đề ra file .xlsx">Excel' + lockExp + "</button>" +
+        (d.kind === "user" ? '<button type="button" class="btn btn-danger btn-sm" data-action="delete" title="Xóa bộ đề này">Xóa</button>' : "");
     }
   }
   const tax = CURRICULUM_CATALOG ? CURRICULUM_CATALOG.detectTaxonomy(d) : { gradeLevel: "unclassified", gradeLabel: "", subject: "" };
@@ -1443,9 +1481,9 @@ function renderDeckPanel(progress=loadObj(KEYS.progress)) {
   toggleEl("tagPills", state.decks.length > 0);
 
   if (state.decks.length === 0) {
-    setHTML("deckList", '<div class="empty-state"><div style="font-size:2.4rem">📚</div><p>B\u1ea1n ch\u01b0a c\u00f3 b\u1ed9 \u0111\u1ec1 n\u00e0o. Nh\u1eadp t\u1eeb Excel ho\u1eb7c chuy\u1ec3n \u0111\u1ec1 thi ngay b\u1eb1ng AI Converter!</p>' +
-      '<div class="deck-actions" style="justify-content:center"><button type="button" class="btn btn-primary" data-action="import">+ Nh\u1eadp \u0111\u1ec1 t\u1eeb Excel</button>' +
-      '<button type="button" class="btn btn-outline" data-action="go-converter">✨ M\u1edf AI Converter</button></div></div>');
+    setHTML("deckList", '<div class="empty-state"><p>Bạn chưa có bộ đề nào. Nhập từ Excel hoặc chuyển đề thi ngay bằng AI Converter.</p>' +
+      '<div class="deck-actions" style="justify-content:center"><button type="button" class="btn btn-primary" data-action="import">+ Nhập đề từ Excel</button>' +
+      '<button type="button" class="btn btn-outline" data-action="go-converter">Mở AI Converter</button></div></div>');
     setHTML("deckPager", "");
     return;
   }
@@ -1469,7 +1507,7 @@ function renderDeckPanel(progress=loadObj(KEYS.progress)) {
 function renderHistPanel() {
   const tier = currentTier();
   const tInfo = isAdmin() ? TIERS.diamond : (TIERS[tier] || TIERS.none);
-  let info = '<span><strong>' + (isAdmin() ? "👑 Admin (Diamond)" : (tInfo.icon + " " + esc(tInfo.name))) + "</strong>";
+  let info = '<span><strong>' + (isAdmin() ? "Admin · Diamond" : esc(tInfo.name)) + "</strong>";
   if (isAdmin()) info += " · To\u00e0n quy\u1ec1n kh\u00f4ng gi\u1edbi h\u1ea1n";
   else {
     const s = getActiveSub(state.user ? state.user.email : "");
@@ -2074,7 +2112,8 @@ function renderStudy() {
   const fb = $("flagBtn");
   if (fb) { fb.setAttribute("aria-pressed", s.flags[i] ? "true" : "false"); fb.title = s.flags[i] ? "B\u1ecf \u0111\u00e1nh d\u1ea5u (ph\u00edm F)" : "\u0110\u00e1nh d\u1ea5u c\u00e2u h\u1ecfi (ph\u00edm F)"; }
   setHTML("qText", [q.instruction,q.context,q.text].filter(Boolean).map(x=>renderRich(x)).join("<br>"));
-  setHTML("qImage", q.image ? '<img src="' + esc(q.image) + '" alt="H\u00ecnh minh h\u1ecda c\u00e2u h\u1ecfi" onerror="this.style.display=\'none\'">' : "");
+  const qImgSrc = safeImageUrl(q.image);
+  setHTML("qImage", qImgSrc ? '<img src="' + esc(qImgSrc) + '" alt="H\u00ecnh minh h\u1ecda c\u00e2u h\u1ecfi" data-hide-on-error="1">' : "");
 
   const revealed = isRevealed(s, i);
   const ans = getAnswer(s, i);
@@ -2375,7 +2414,8 @@ function renderFlash() {
   const q = f.questions[f.index];
   if (!q) return;
   const card = $("flipCard"); if (card) card.classList.toggle("flipped", f.flipped);
-  setHTML("flashFront", '<div class="f-text">' + renderRich(q.text) + "</div>" + (q.image ? '<img src="' + esc(q.image) + '" alt="H\u00ecnh minh h\u1ecda" onerror="this.style.display=\'none\'">' : ""));
+  const fImgSrc = safeImageUrl(q.image);
+  setHTML("flashFront", '<div class="f-text">' + renderRich(q.text) + "</div>" + (fImgSrc ? '<img src="' + esc(fImgSrc) + '" alt="H\u00ecnh minh h\u1ecda" data-hide-on-error="1">' : ""));
   const answers = q.correct.map(function (c) { return "<li>" + LETTERS.charAt(c) + ". " + renderRich(q.options[c]) + "</li>"; }).join("");
   setHTML("flashBack", "<strong>\u0110\u00e1p \u00e1n \u0111\u00fang:</strong><ul>" + answers + "</ul>" + (q.explanation ? '<div class="f-expl"><strong>Gi\u1ea3i th\u00edch:</strong> ' + renderRich(q.explanation) + "</div>" : ""));
   setText("flashCounter", (f.index + 1) + "/" + f.questions.length);
@@ -4197,9 +4237,9 @@ function renderGreeting() {
   let meta = "";
   if (u.studentId) meta += '<span class="badge">MSSV: ' + esc(u.studentId) + "</span>";
   if (u.className) meta += '<span class="badge">L\u1edbp/Khoa: ' + esc(u.className) + "</span>";
-  if (u.targetGoal) meta += '<span class="badge badge-ok">🎯 ' + esc(u.targetGoal) + "</span>";
+  if (u.targetGoal) meta += '<span class="badge badge-ok">' + esc(u.targetGoal) + "</span>";
   if (!meta) meta = '<span class="muted">H\u00e3y c\u1eadp nh\u1eadt h\u1ed3 s\u01a1 \u0111\u1ec3 c\u00e1 nh\u00e2n h\u00f3a tr\u1ea3i nghi\u1ec7m h\u1ecdc t\u1eadp.</span>';
-  el.innerHTML = '<img class="avatar avatar-lg" id="greetAvatar" alt="\u1ea2nh \u0111\u1ea1i di\u1ec7n"><div class="greet-text"><h2>Xin ch\u00e0o, ' + esc(u.name) + ' 👋</h2><div class="greet-meta">' + meta +
+  el.innerHTML = '<img class="avatar avatar-lg" id="greetAvatar" alt="\u1ea2nh \u0111\u1ea1i di\u1ec7n"><div class="greet-text"><h2>Xin ch\u00e0o, ' + esc(u.name) + '</h2><div class="greet-meta">' + meta +
     '</div></div><button type="button" class="btn btn-outline btn-sm" data-action="edit-profile">S\u1eeda h\u1ed3 s\u01a1</button>';
   setAvatar($("greetAvatar"), u.picture, u.name);
 }
@@ -4356,7 +4396,15 @@ function copyText(text, label) {
 function applyTheme(theme) {
   const t = theme === "dark" ? "dark" : "light";
   document.documentElement.setAttribute("data-theme", t);
-  const b = $("themeBtn"); if (b) b.textContent = t === "dark" ? "☀️" : "🌙";
+  const b = $("themeBtn");
+  if (b) {
+    if (window.UETCore && typeof window.UETCore.icon === "function") {
+      b.innerHTML = window.UETCore.icon(t === "dark" ? "sun" : "moon", { size: 17 });
+    } else {
+      b.textContent = t === "dark" ? "Sáng" : "Tối";
+    }
+    b.setAttribute("aria-label", t === "dark" ? "Chuyển sang chế độ Sáng" : "Chuyển sang chế độ Tối");
+  }
 }
 function applyFont(px) {
   const v = clamp(Number(px) || FONT_DEFAULT, FONT_MIN, FONT_MAX);
@@ -4515,18 +4563,38 @@ function applyI18n(root) {
       }
     }
 
-    // 4. Attach automatic MutationObserver once on document.body so any dynamic modals/banners translate immediately
+    // 4. Attach automatic MutationObserver once on document.body (batched per rAF & scoped to addedNodes only)
     if (!__i18nObserver && document.body && typeof MutationObserver === "function") {
+      const __pendingI18nNodes = new Set();
+      let __i18nRaf = 0;
+      const schedule = function () {
+        if (__i18nRaf) return;
+        const runner = function () {
+          __i18nRaf = 0;
+          if (__i18nApplying || getLang() === "vi") { __pendingI18nNodes.clear(); return; }
+          const batch = Array.from(__pendingI18nNodes);
+          __pendingI18nNodes.clear();
+          for (let k = 0; k < batch.length; k++) {
+            const node = batch[k];
+            if (node && node.isConnected) applyI18n(node);
+          }
+        };
+        if (typeof requestAnimationFrame === "function") __i18nRaf = requestAnimationFrame(runner);
+        else __i18nRaf = setTimeout(runner, 16);
+      };
       __i18nObserver = new MutationObserver(function (mutations) {
         if (__i18nApplying || getLang() === "vi") return;
-        let shouldRun = false;
+        let added = false;
         for (let i = 0; i < mutations.length; i++) {
-          if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
-            shouldRun = true;
-            break;
+          const list = mutations[i].addedNodes;
+          if (!list || !list.length) continue;
+          for (let j = 0; j < list.length; j++) {
+            const n = list[j];
+            if (n && n.nodeType === 1) { __pendingI18nNodes.add(n); added = true; }
+            else if (n && n.nodeType === 3 && n.parentElement) { __pendingI18nNodes.add(n.parentElement); added = true; }
           }
         }
-        if (shouldRun) applyI18n(document.body);
+        if (added) schedule();
       });
       __i18nObserver.observe(document.body, { childList: true, subtree: true });
     }
@@ -4726,7 +4794,8 @@ window.UET = {
   migrateLegacyQuizzes: migrateLegacyQuizzes,
   getInitialLmsParams: function () { return Object.assign({}, INITIAL_LMS_PARAMS, { consumed: initialLmsConsumed }); },
   state: state, KEYS: KEYS, XLSX_HEADERS: XLSX_HEADERS, LETTERS: LETTERS, TIERS: TIERS, TIER_ORDER: TIER_ORDER,
-  $: $, esc: esc, renderRich: renderRich, setText: setText, setHTML: setHTML, toggleEl: toggleEl, on: on, clamp: clamp,
+  $: $, esc: esc, safeImageUrl: safeImageUrl, renderRich: renderRich, setText: setText, setHTML: setHTML, toggleEl: toggleEl, on: on, clamp: clamp,
+  icon: function (n, o) { return (window.UETCore && window.UETCore.icon) ? window.UETCore.icon(n, o) : ""; },
   fmtMoney: fmtMoney, fmtDate: fmtDate, fmtDateTime: fmtDateTime,
   storageKey, loadJSON: loadJSON, loadObj: loadObj, loadArr: loadArr, saveJSON: saveJSON, removeKey: removeKey,
   showToast: showToast, showConfirm: showConfirm, openModal: openModal, closeModal: closeModal,
@@ -4734,6 +4803,7 @@ window.UET = {
   isAdmin: isAdmin, isAdminUser: isAdminUser, currentTier: currentTier, tierRank: tierRank, effectiveLimits: effectiveLimits,
   can: can, requireFeature: requireFeature, promptUpgrade: promptUpgrade,
   getAssignedApiForUser: getActiveUserAssignedApi, getAssignedApiForEmail: getAssignedApiForEmail,
+  getAuthToken: function () { return (state && state.user && state.user.credential) ? String(state.user.credential) : ""; },
   getLang: getLang, setLang: setLang, applyI18n: applyI18n, translateString: translateString,
   getDecks: function () { return state.decks; }, getUserDecks: getUserDecks, getDeck: getDeck,
   normalizeQuestion: normalizeQuestion, parseWorkbookRows: parseWorkbookRows, addOrMergeDeck: addOrMergeDeck,
@@ -4767,10 +4837,31 @@ function init() {
   applyTheme(loadJSON(KEYS.theme, "light"));
   applyFont(currentFont());
   ensurePayCfg();
+  document.addEventListener("error", function (ev) {
+    const t = ev.target;
+    if (t && t.tagName === "IMG" && t.getAttribute("data-hide-on-error")) {
+      t.style.display = "none";
+    }
+  }, true);
 
   on("themeBtn", "click", function () {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     applyTheme(next); saveJSON(KEYS.theme, next);
+  });
+  try {
+    if (localStorage.getItem("ai_tutor_sidebar_collapsed") === "1") {
+      document.body.classList.add("sidebar-collapsed");
+    }
+  } catch (e) { /* */ }
+  on("sidebarCollapseBtn", "click", function () {
+    const collapsed = document.body.classList.toggle("sidebar-collapsed");
+    try { localStorage.setItem("ai_tutor_sidebar_collapsed", collapsed ? "1" : "0"); } catch (e) { /* */ }
+  });
+  document.querySelectorAll("[data-side-nav]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const target = btn.getAttribute("data-side-nav");
+      if (target) showTab(target);
+    });
   });
   on("fontDecBtn", "click", function () { saveJSON(KEYS.font, applyFont(currentFont() - 1)); });
   on("fontIncBtn", "click", function () { saveJSON(KEYS.font, applyFont(currentFont() + 1)); });
@@ -4847,8 +4938,10 @@ function init() {
     if (!b) return;
     state.filterTag = b.getAttribute("data-tag"); state.deckPage = 1; renderDeckPanel();
   });
-  on("deckSearch", "input", function (e) { state.deckQuery = e.target.value; state.deckPage = 1; renderDeckPanel(); });
-  on("histSearch", "input", function (e) { state.histQuery = e.target.value; state.histPage = 1; renderHistPanel(); });
+  const _debDeck = (window.UETCore && UETCore.debounce) ? UETCore.debounce(function () { state.deckPage = 1; renderDeckPanel(); }, 120) : function () { state.deckPage = 1; renderDeckPanel(); };
+  const _debHist = (window.UETCore && UETCore.debounce) ? UETCore.debounce(function () { state.histPage = 1; renderHistPanel(); }, 120) : function () { state.histPage = 1; renderHistPanel(); };
+  on("deckSearch", "input", function (e) { state.deckQuery = e.target.value; _debDeck(); });
+  on("histSearch", "input", function (e) { state.histQuery = e.target.value; _debHist(); });
   on("importBtn", "click", openImport);
   const segs = document.querySelectorAll(".seg-btn[data-range]");
   for (let i = 0; i < segs.length; i++) {

@@ -2133,7 +2133,7 @@
     try {
       const resp = await fetch("/api/lms/send-email", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: teacherHeaders(),
         body: JSON.stringify(reqBody)
       });
       const data = await resp.json().catch(function () { return {}; });
