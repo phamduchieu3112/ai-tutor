@@ -1367,9 +1367,12 @@
   async function saveDocCache(fileHash, meta) {
     if (!fileHash || typeof fetch !== "function") return;
     try {
+      const authToken = (window.UET && typeof window.UET.getAuthToken === "function") ? window.UET.getAuthToken() : "";
+      const headers = { "Content-Type": "application/json" };
+      if (authToken) headers["Authorization"] = "Bearer " + authToken;
       await fetch("/api/docs/cache", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: headers,
         body: JSON.stringify(Object.assign({ hash: fileHash }, meta || {}))
       });
     } catch (e) { /* best-effort cache write */ }
@@ -1385,22 +1388,24 @@
   }
 
   function htmlFragmentToStructuredText(html) {
-    const tmp = document.createElement("div");
-    tmp.innerHTML = String(html || "")
+    const cleaned = String(html || "")
       .replace(/<script[\s\S]*?<\/script>/gi, "")
       .replace(/<style[\s\S]*?<\/style>/gi, "")
       .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, "**$2**")
       .replace(/<u\b[^>]*>([\s\S]*?)<\/u>/gi, "__U_OPEN__$1__U_CLOSE__")
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n");
-    const raw = (tmp.textContent || tmp.innerText || "")
+    const doc = (typeof DOMParser !== "undefined")
+      ? new DOMParser().parseFromString(cleaned, "text/html")
+      : null;
+    const text = doc && doc.body ? (doc.body.textContent || "") : cleaned.replace(/<[^>]+>/g, "");
+    return text
       .replace(/__U_OPEN__/g, "<u>")
       .replace(/__U_CLOSE__/g, "</u>")
       .replace(/\*\*\s*\*\*/g, "")
       .replace(/[ \t]+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
-    return raw;
   }
 
   async function extractDocxText(file) {
@@ -4829,10 +4834,25 @@
     }
   }
 
+  let _convSearchTimer = null;
   function onConverterInput(e) {
     const t = e.target;
     if (!t) return;
-    if (t.id === "convSearch") { cState.search = t.value; cState.page = 1; renderConverter(); }
+    if (t.id === "convSearch") {
+      cState.search = t.value;
+      cState.page = 1;
+      const selStart = typeof t.selectionStart === "number" ? t.selectionStart : t.value.length;
+      if (_convSearchTimer) clearTimeout(_convSearchTimer);
+      _convSearchTimer = setTimeout(function () {
+        _convSearchTimer = null;
+        renderConverter();
+        const el = U().$("convSearch");
+        if (el) {
+          el.focus();
+          try { el.setSelectionRange(selStart, selStart); } catch (err) { /* */ }
+        }
+      }, 120);
+    }
     else if (t.id === "convDeckTitle") {
       cState.manualTitleEdited = true;
       const v = String(t.value || "").trim();

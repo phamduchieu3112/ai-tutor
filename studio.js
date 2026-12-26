@@ -746,7 +746,7 @@
           (q.instruction ? '<div class="muted" style="font-size:.78rem;margin-bottom:4px">📋 ' + U().renderRich(q.instruction) + '</div>' : '') +
           (q.context ? '<details style="margin-bottom:6px;font-size:.82rem"><summary style="cursor:pointer;color:var(--brand);font-weight:700">📄 Xem ng\u1eef li\u1ec7u chung (' + U().esc(q.contextId || "Context") + ')</summary><div class="rich-text" style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--bg2);border:1px solid var(--border)">' + U().renderRich(q.context) + '</div></details>' : '') +
           '<div class="rich-text" style="font-weight:700;font-size:1.02rem">' + U().renderRich(q.text) + '</div>' +
-          (q.image ? '<img src="' + U().esc(q.image) + '" alt="" style="max-height:160px;border-radius:10px;align-self:flex-start" onerror="this.style.display=\'none\'">' : "") +
+          (q.image && U().safeImageUrl(q.image) ? '<img src="' + U().esc(U().safeImageUrl(q.image)) + '" alt="" style="max-height:160px;border-radius:10px;align-self:flex-start" data-hide-on-error="1">' : "") +
           bodyPreview +
           (q.explanation ? '<div class="explain-box rich-text" style="margin-top:4px;font-size:.84rem"><strong>Gi\u1ea3i th\u00edch:</strong> ' + U().renderRich(q.explanation) + '</div>' : "") +
         '</article>';
@@ -1404,7 +1404,7 @@
                 : (q.type === "multiple" ? "Ch\u1ecdn nhi\u1ec1u \u0111\u00e1p \u00e1n r\u1ed3i b\u1ea5m X\u00e1c nh\u1eadn (Enter)" : "Ch\u1ecdn m\u1ed9t \u0111\u00e1p \u00e1n (ph\u00edm t\u1eaft 1–" + q.options.length + ")")))) +
         '</div>' +
         '<div class="q-text rich-text">' + U().renderRich(q.text) + '</div>' +
-        (q.image ? '<img src="' + U().esc(q.image) + '" alt="" style="max-height:260px;max-width:100%;border-radius:12px" onerror="this.style.display=\'none\'">' : "") +
+        (q.image && U().safeImageUrl(q.image) ? '<img src="' + U().esc(U().safeImageUrl(q.image)) + '" alt="" style="max-height:260px;max-width:100%;border-radius:12px" data-hide-on-error="1">' : "") +
       '</div>' +
       (function () {
         const qt = q.qType || "MCQ";

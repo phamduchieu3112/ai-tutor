@@ -3774,13 +3774,15 @@
     }
   }
 
+  let _vsSearchTimer = null;
   function handleContainerInput(event) {
     const t = event.target;
     if (!t) return;
     if (t.id === "vsSearch") {
       query = t.value;
       gridLimit = 60;
-      renderGrid();
+      if (_vsSearchTimer) clearTimeout(_vsSearchTimer);
+      _vsSearchTimer = setTimeout(function () { _vsSearchTimer = null; renderGrid(); }, 120);
     } else if (t.id === "vsQuizInput" && quizSession) {
       quizSession.draft = t.value;
     }

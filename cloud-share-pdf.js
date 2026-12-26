@@ -77,11 +77,12 @@ const CLOUD_CONFIG = {
 
   /* ==================== LAYER 3: CLOUD STORAGE SERVICE + INDEXEDDB ==================== */
   function setSyncIndicator(stateStr) {
-    cs.lastSyncText = stateStr;
+    const clean = String(stateStr || "").replace(/^[^\wÀ-ỹĐđ]+/, "").trim() || stateStr;
+    cs.lastSyncText = clean;
     const el = U().$("syncStatusChip");
     if (el) {
-      el.textContent = stateStr;
-      el.classList.toggle("saving", stateStr.indexOf("\u0110ang l\u01b0u") !== -1);
+      el.textContent = clean;
+      el.classList.toggle("saving", clean.indexOf("\u0110ang l\u01b0u") !== -1);
     }
   }
 
