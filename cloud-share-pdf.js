@@ -222,21 +222,56 @@ const CLOUD_CONFIG = {
     return out;
   }
 
+  function reclaimStaleStorage(includeDictCache) {
+    let freedBytes = 0;
+    try {
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.indexOf("uet.restore.before.") === 0 || (includeDictCache && k.indexOf("vocabStudio.dictCache") === 0)) {
+          toRemove.push(k);
+        }
+      }
+      toRemove.forEach(function (k) {
+        const v = localStorage.getItem(k) || "";
+        freedBytes += k.length + v.length;
+        localStorage.removeItem(k);
+      });
+    } catch (e) { /* ignore */ }
+    return freedBytes;
+  }
+
+  function getLocalStorageUsageBytes() {
+    let total = 0;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        total += k.length + (localStorage.getItem(k) || "").length;
+      }
+    } catch (e) { /* ignore */ }
+    return total;
+  }
+
   function applyBackupPayload(obj, mode, opts) {
     if (!validateBackupPayload(obj)) return false;
+    reclaimStaleStorage(false);
     const before = new Map();
     const write = (key, value) => {
-      const target=U().storageKey(key);
-      if (!before.has(target)) before.set(target, localStorage.getItem(target));
+      const target = U().storageKey(key);
+      const serialized = JSON.stringify(value);
+      const current = localStorage.getItem(target);
+      if (current === serialized) return;
+      if (!before.has(target)) before.set(target, current);
       if (!U().saveJSON(key, value)) throw Error("Không ghi được bản sao");
     };
     cs.hydrating = true;
     try {
-      if(!opts?.skipScheduleSync){
-        const key="uet.restore.before."+normalizeEmailKey(U().state.user?.email||"guest");
-        const snapshot=JSON.stringify(buildBackupPayload());
-        localStorage.setItem(key,snapshot);
-        if(localStorage.getItem(key)!==snapshot)throw Error("Không ghi được ảnh trước phục hồi");
+      if (!opts?.skipScheduleSync) {
+        // Save pre-restore safety snapshot to IndexedDB (never consume ~5 MB localStorage quota!)
+        const snapKey = "restore_before_" + normalizeEmailKey(U().state.user?.email || "guest");
+        idbPut(snapKey, buildBackupPayload()).catch(function () { /* best-effort */ });
       }
       const restored = restoreFields(obj, mode, opts, write);
       if (restored && !opts?.skipScheduleSync) {
@@ -246,7 +281,7 @@ const CLOUD_CONFIG = {
       return restored;
     } catch (error) {
       for (const [key, value] of Array.from(before).reverse()) {
-        if(localStorage.getItem(key)===value)continue;
+        if (localStorage.getItem(key) === value) continue;
         if (value === null) localStorage.removeItem(key);
         else localStorage.setItem(key, value);
       }
@@ -537,7 +572,17 @@ const CLOUD_CONFIG = {
         const beforeQuizzes = U().loadArr(U().KEYS.quizzes).length;
         const beforeStudents = U().loadArr(LMS_BACKUP_KEYS.students).length;
 
-        if (!applyBackupPayload(remote, "merge", { skipScheduleSync: true, silent: true })) return {ok:false};
+        // Cache remote copy in IndexedDB & clear stale snapshots before restoring into localStorage
+        idbPut("cloud_" + normEmail, remote).catch(function () { /* best-effort */ });
+        reclaimStaleStorage(false);
+        if (!applyBackupPayload(remote, "merge", { skipScheduleSync: true, silent: true })) {
+          setSyncIndicator("Bộ nhớ đầy · Chưa khôi phục");
+          return {
+            ok: false,
+            code: "STORAGE_QUOTA",
+            error: "Bộ nhớ trình duyệt không đủ (~5 MB) để lưu bản sao từ Cloud. Hãy bấm Dọn bộ nhớ đệm rồi thử lại."
+          };
+        }
 
         const addedDecks = U().loadArr(U().KEYS.decks).length - beforeDecks;
         const addedQuizzes = U().loadArr(U().KEYS.quizzes).length - beforeQuizzes;
@@ -805,49 +850,54 @@ const CLOUD_CONFIG = {
 
     const userEmail = U().state.user && U().state.user.email ? U().state.user.email : "email-cua-ban";
     const folderDisplay = "AI Tutor - " + userEmail;
+    const usedKb = Math.round((getLocalStorageUsageBytes() * 2) / 1024);
+    const usedPct = Math.min(100, Math.round((usedKb / 5120) * 100));
 
     root.innerHTML =
       '<div class="api-wrap">' +
         '<section class="panel">' +
-          '<div class="panel-head"><div><h2>☁️ Sao l\u01b0u &amp; Kh\u00f4i ph\u1ee5c d\u1eef li\u1ec7u (3 L\u1edbp)</h2>' +
-          '<p class="muted" style="margin:0;font-size:.84rem">D\u1eef li\u1ec7u hi\u1ec7n c\u00f3: <strong>' + deckCount + '</strong> b\u1ed9 \u0111\u1ec1 · <strong>' + vocabCount + '</strong> t\u1eeb v\u1ef1ng (Vocab Studio) · <strong>' + mkCount + '</strong> c\u00e2u sai · <strong>' + histCount + '</strong> l\u1ecbch s\u1eed thi.</p></div>' +
-          '<span class="badge badge-ok">' + U().esc(cs.lastSyncText) + '</span></div>' +
+          '<div class="panel-head"><div><h2>Sao lưu &amp; Khôi phục dữ liệu (3 Lớp)</h2>' +
+          '<p class="muted" style="margin:2px 0 0;font-size:.84rem">Dữ liệu hiện có: <strong>' + deckCount + '</strong> bộ đề · <strong>' + vocabCount + '</strong> từ vựng (Vocab Studio) · <strong>' + mkCount + '</strong> câu sai · <strong>' + histCount + '</strong> lịch sử thi.</p>' +
+          '<p class="muted" style="margin:4px 0 0;font-size:.8rem">Bộ nhớ trình duyệt: <strong>' + usedKb.toLocaleString("vi-VN") + ' KB / ~5.120 KB</strong> (' + usedPct + '%)</p></div>' +
+          '<div class="deck-actions"><span class="badge badge-ok">' + U().esc(cs.lastSyncText) + '</span>' +
+          '<button type="button" class="btn btn-outline btn-sm" data-bact="clear-cache">Dọn bộ nhớ đệm</button></div></div>' +
 
-          '<div class="radio-group" style="margin-bottom:14px"><legend style="font-weight:700;font-size:.84rem">Ch\u1ebf \u0111\u1ed9 khi kh\u00f4i ph\u1ee5c d\u1eef li\u1ec7u</legend>' +
-            '<label class="check-row"><input type="radio" name="restoreMode" value="merge"' + (cs.restoreMode === "merge" ? " checked" : "") + '> <strong>G\u1ed9p th\u00eam (Merge)</strong> – Gi\u1eef b\u1ed9 \u0111\u1ec1 hi\u1ec7n c\u00f3 v\u00e0 th\u00eam b\u1ed9 \u0111\u1ec1 m\u1edbi t\u1eeb b\u1ea3n sao l\u01b0u</label>' +
-            '<label class="check-row"><input type="radio" name="restoreMode" value="replace"' + (cs.restoreMode === "replace" ? " checked" : "") + '> <strong>Ghi \u0111\u00e8 (Replace)</strong> – Thay th\u1ebf to\u00e0n b\u1ed9 d\u1eef li\u1ec7u tr\u00ean tr\u00ecnh duy\u1ec7t b\u1eb1ng b\u1ea3n sao l\u01b0u</label>' +
+          '<div class="radio-group" style="margin-bottom:14px"><legend style="font-weight:700;font-size:.84rem">Chế độ khi khôi phục dữ liệu</legend>' +
+            '<label class="check-row"><input type="radio" name="restoreMode" value="merge"' + (cs.restoreMode === "merge" ? " checked" : "") + '> <strong>Gộp thêm (Merge)</strong> – Giữ bộ đề hiện có và thêm bộ đề mới từ bản sao lưu</label>' +
+            '<label class="check-row"><input type="radio" name="restoreMode" value="replace"' + (cs.restoreMode === "replace" ? " checked" : "") + '> <strong>Ghi đè (Replace)</strong> – Thay thế toàn bộ dữ liệu trên trình duyệt bằng bản sao lưu</label>' +
           '</div>' +
 
           /* Google Drive Card */
           '<div class="deck-row" style="margin-bottom:14px">' +
-            '<div class="deck-title-line"><span class="deck-title">1. Google Drive c\u00e1 nh\u00e2n (📁 <code>' + U().esc(folderDisplay) + '</code> / <code>' + DRIVE_BACKUP_NAME + '</code>)</span>' +
-            '<span class="badge ' + (connected ? "badge-ok" : "badge-warn") + '">' + (connected ? "\u0110\u00e3 k\u1ebft n\u1ed1i" : "Ch\u01b0a k\u1ebft n\u1ed1i") + '</span></div>' +
-            '<p class="muted" style="margin:0;font-size:.82rem">T\u1ef1 \u0111\u1ed9ng t\u1ea1o th\u01b0 m\u1ee5c ri\u00eang <strong>' + U().esc(folderDisplay) + '</strong> v\u00e0 ghi \u0111\u00e8 duy nh\u1ea5t 1 file sao l\u01b0u b\u00ean trong b\u1eb1ng quy\u1ec1n <code>drive.file</code>.' +
-              (lastDrive ? ' L\u1ea7n sao l\u01b0u g\u1ea7n nh\u1ea5t: <strong>' + U().esc(U().fmtDateTime(lastDrive)) + '</strong>.' : '') + '</p>' +
-            (!configured ? '<div class="pending-banner" style="margin:4px 0;font-size:.8rem">ℹ️ \u0110ang d\u00f9ng placeholder <code>YOUR_GOOGLE_CLIENT_ID</code>. H\u00e3y d\u00e1n OAuth Client ID t\u1eeb Google Cloud Console v\u00e0o d\u00f2ng 6 c\u1ee7a <code>cloud-share-pdf.js</code> \u0111\u1ec3 b\u1eadt Google Drive.</div>' : "") +
+            '<div class="deck-title-line"><span class="deck-title">1. Google Drive cá nhân</span>' +
+            '<span class="badge ' + (connected ? "badge-ok" : "badge-warn") + '">' + (connected ? "Đã kết nối" : "Chưa kết nối") + '</span></div>' +
+            '<p class="muted" style="margin:2px 0 0;font-size:.8rem;overflow-wrap:anywhere"><code>' + U().esc(folderDisplay) + '</code> / <code>' + DRIVE_BACKUP_NAME + '</code></p>' +
+            '<p class="muted" style="margin:4px 0 0;font-size:.82rem">Tự động tạo thư mục riêng và ghi đè duy nhất 1 file sao lưu bằng quyền <code>drive.file</code>.' +
+              (lastDrive ? ' Lần sao lưu gần nhất: <strong>' + U().esc(U().fmtDateTime(lastDrive)) + '</strong>.' : '') + '</p>' +
+            (!configured ? '<div class="pending-banner" style="margin:6px 0;font-size:.8rem">Đang dùng placeholder <code>YOUR_GOOGLE_CLIENT_ID</code>. Hãy dán OAuth Client ID từ Google Cloud Console vào dòng 6 của <code>cloud-share-pdf.js</code> để bật Google Drive.</div>' : "") +
             '<div class="deck-actions">' +
-              '<button type="button" class="btn btn-outline btn-sm" data-bact="drive-connect"' + (cs.driveBusy ? " disabled" : "") + '>🔗 ' + (connected ? "K\u1ebft n\u1ed1i l\u1ea1i Drive" : "K\u1ebft n\u1ed1i Google Drive") + '</button>' +
-              '<button type="button" class="btn btn-primary btn-sm" data-bact="drive-backup"' + (cs.driveBusy ? " disabled" : "") + '>' + (cs.driveBusy ? '<span class="spinner"></span>\u0110ang x\u1eed l\u00fd...' : "☁️ Sao l\u01b0u l\u00ean Google Drive") + '</button>' +
-              '<button type="button" class="btn btn-emerald btn-sm" data-bact="drive-restore"' + (cs.driveBusy ? " disabled" : "") + '>⬇️ Kh\u00f4i ph\u1ee5c t\u1eeb Google Drive</button>' +
+              '<button type="button" class="btn btn-outline btn-sm" data-bact="drive-connect"' + (cs.driveBusy ? " disabled" : "") + '>' + (connected ? "Kết nối lại Drive" : "Kết nối Google Drive") + '</button>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-bact="drive-backup"' + (cs.driveBusy ? " disabled" : "") + '>' + (cs.driveBusy ? '<span class="spinner"></span>Đang xử lý...' : "Sao lưu lên Google Drive") + '</button>' +
+              '<button type="button" class="btn btn-emerald btn-sm" data-bact="drive-restore"' + (cs.driveBusy ? " disabled" : "") + '>Khôi phục từ Google Drive</button>' +
             '</div>' +
           '</div>' +
 
           /* Offline JSON Card */
           '<div class="deck-row" style="margin-bottom:14px">' +
-            '<div class="deck-title-line"><span class="deck-title">2. Sao l\u01b0u &amp; Kh\u00f4i ph\u1ee5c ngo\u1ea1i tuy\u1ebfn (.json)</span><span class="badge">Ho\u1ea1t \u0111\u1ed9ng 100% Offline</span></div>' +
-            '<p class="muted" style="margin:0;font-size:.82rem">T\u1ea3i v\u1ec1 m\u00e1y t\u00ednh/\u0111i\u1ec7n tho\u1ea1i file <code>AI_Tutor_Backup_' + dateStamp() + '.json</code> \u0111\u1ec3 l\u01b0u tr\u1eef an to\u00e0n ho\u1eb7c chuy\u1ec3n sang thi\u1ebft b\u1ecb kh\u00e1c.</p>' +
+            '<div class="deck-title-line"><span class="deck-title">2. Sao lưu &amp; Khôi phục ngoại tuyến (.json)</span><span class="badge">Hoạt động 100% Offline</span></div>' +
+            '<p class="muted" style="margin:0;font-size:.82rem">Tải về máy tính/điện thoại file <code>AI_Tutor_Backup_' + dateStamp() + '.json</code> để lưu trữ an toàn hoặc chuyển sang thiết bị khác.</p>' +
             '<div class="deck-actions">' +
-              '<button type="button" class="btn btn-primary btn-sm" data-bact="json-export">⬇️ Xu\u1ea5t file sao l\u01b0u (.json)</button>' +
-              '<label class="btn btn-outline btn-sm file-btn">⬆️ Kh\u00f4i ph\u1ee5c t\u1eeb file (.json)<input type="file" id="jsonRestoreFile" accept=".json,application/json" hidden></label>' +
+              '<button type="button" class="btn btn-primary btn-sm" data-bact="json-export">Xuất file sao lưu (.json)</button>' +
+              '<label class="btn btn-outline btn-sm file-btn">Khôi phục từ file (.json)<input type="file" id="jsonRestoreFile" accept=".json,application/json" hidden></label>' +
             '</div>' +
           '</div>' +
 
           /* Cloud Sync Layer Info */
           '<div class="deck-row">' +
-            '<div class="deck-title-line"><span class="deck-title">3. L\u1edbp \u0111\u1ed3ng b\u1ed9 Cloud &amp; IndexedDB t\u1ef1 \u0111\u1ed9ng</span>' +
-            '<span class="badge badge-ok">' + (U().state.backendOnline ? "Server c\u1ee5c b\u1ed9 + IndexedDB" : "IndexedDB + localStorage") + '</span></div>' +
-            '<p class="muted" style="margin:0;font-size:.82rem">D\u1ecbch v\u1ee5 <code>cloudStorageService</code> t\u1ef1 \u0111\u1ed9ng \u0111\u1ed3ng b\u1ed9 n\u1ec1n theo t\u00e0i kho\u1ea3n Google v\u00e0 gi\u1eef b\u1ea3n d\u1ef1 ph\u00f2ng trong IndexedDB (s\u1eb5n s\u00e0ng k\u1ebft n\u1ed1i Supabase / Firebase).</p>' +
-            '<div class="deck-actions"><button type="button" class="btn btn-outline btn-sm" data-bact="cloud-sync-now">🔄 \u0110\u1ed3ng b\u1ed9 ngay</button></div>' +
+            '<div class="deck-title-line"><span class="deck-title">3. Lớp đồng bộ Cloud &amp; IndexedDB tự động</span>' +
+            '<span class="badge badge-ok">' + (U().state.backendOnline ? "Server cục bộ + IndexedDB" : "IndexedDB + localStorage") + '</span></div>' +
+            '<p class="muted" style="margin:0;font-size:.82rem">Dịch vụ <code>cloudStorageService</code> tự động đồng bộ nền theo tài khoản Google và giữ bản dự phòng trong IndexedDB.</p>' +
+            '<div class="deck-actions"><button type="button" class="btn btn-outline btn-sm" data-bact="cloud-sync-now">Đồng bộ ngay</button></div>' +
           '</div>' +
         '</section>' +
       '</div>';
@@ -863,17 +913,32 @@ const CLOUD_CONFIG = {
         else if (act === "drive-backup") backupToGoogleDrive();
         else if (act === "drive-restore") restoreFromGoogleDrive(cs.restoreMode);
         else if (act === "json-export") exportJsonBackup();
+        else if (act === "clear-cache") {
+          const freedBytes = reclaimStaleStorage(true);
+          const freedKb = Math.round((freedBytes * 2) / 1024);
+          U().showToast(freedKb > 0 ? ("Đã dọn " + freedKb.toLocaleString("vi-VN") + " KB bộ nhớ đệm (giữ nguyên toàn bộ đề & từ vựng).") : "Bộ nhớ đệm đã sạch.", "success");
+          renderBackupPage();
+        }
         else if (act === "cloud-sync-now") {
-          cloudStorageService.pull().then(function () {
+          cloudStorageService.pull().then(function (pullRes) {
+            if (pullRes && pullRes.ok === false) {
+              if (pullRes.code !== "STORAGE_QUOTA") {
+                U().showToast("Đồng bộ Cloud thất bại: " + (pullRes.error || "Không thể tải bản sao mới nhất từ Cloud."), "error");
+              }
+              renderBackupPage();
+              return null;
+            }
             return cloudStorageService.push();
           }).then(function (r) {
-            if (r && r.ok) {
-              U().showToast("\u0110\u00e3 \u0111\u1ed3ng b\u1ed9 d\u1eef li\u1ec7u (h\u1ecdc sinh, b\u1ed9 \u0111\u1ec1 & l\u1ecbch s\u1eed) l\u00ean Cloud th\u00e0nh c\u00f4ng.", "success");
-            } else if (r && r.skipped) {
-              U().showToast("\u0110\u00e3 ki\u1ec3m tra v\u00e0 b\u1ea3o v\u1ec7 d\u1eef li\u1ec7u Cloud.", "info");
+            if (!r) return;
+            if (r.ok) {
+              U().showToast("Đã đồng bộ dữ liệu (học sinh, bộ đề & lịch sử) lên Cloud thành công.", "success");
+            } else if (r.skipped) {
+              U().showToast("Đã kiểm tra và bảo vệ dữ liệu Cloud.", "info");
             } else {
-              U().showToast("\u0110\u1ed3ng b\u1ed9 Cloud th\u1ea5t b\u1ea1i: " + ((r && r.error) || "L\u1ed7i m\u1ea1ng"), "error");
+              U().showToast("Đồng bộ Cloud thất bại: " + (r.error || "Lỗi mạng"), "error");
             }
+            renderBackupPage();
           });
         }
       });
